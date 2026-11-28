@@ -4,11 +4,11 @@ import { GenericContainer, type StartedTestContainer, Wait } from 'testcontainer
 import type { Account, MailboxOverrides } from '../../src/config/types.js';
 import type { ImapClientFactory } from '../../src/imap/client.js';
 import type { SmtpSend } from '../../src/smtp/sender.js';
+import { connectAs, GREENMAIL_PASSWORD, greenMailAccounts } from './greenmail-client.js';
 
 export const GREENMAIL_IMAGE = 'greenmail/standalone:2.1.15';
 const IMAP_PORT = 3143;
 const SMTP_PORT = 3025;
-const PASSWORD = 'secret';
 
 export interface GreenMail {
   container: StartedTestContainer;
@@ -25,32 +25,10 @@ export interface GreenMail {
   connectAs: (password: string) => ImapClientFactory;
 }
 
-function testAccount(
-  id: string,
-  user: string,
-  host: string,
-  imapPort: number,
-  smtpPort: number,
-): Account {
-  return {
-    id,
-    owner: 'alex',
-    address: `${user}@example.com`,
-    username: user,
-    provider: 'imap',
-    level: 'read',
-    signature: undefined,
-    imap: { host, port: imapPort },
-    smtp: { host, port: smtpPort },
-    mailboxes: {},
-  };
-}
-
 export async function startGreenMail(): Promise<GreenMail> {
   const container = await new GenericContainer(GREENMAIL_IMAGE)
     .withEnvironment({
-      GREENMAIL_OPTS:
-        '-Dgreenmail.setup.test.imap -Dgreenmail.setup.test.smtp -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=alice:secret@example.com,bob:secret@example.com',
+      GREENMAIL_OPTS: `-Dgreenmail.setup.test.imap -Dgreenmail.setup.test.smtp -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=alice:${GREENMAIL_PASSWORD}@example.com,bob:${GREENMAIL_PASSWORD}@example.com`,
     })
     .withExposedPorts(IMAP_PORT, SMTP_PORT)
     .withWaitStrategy(Wait.forListeningPorts())
@@ -59,30 +37,14 @@ export async function startGreenMail(): Promise<GreenMail> {
   const host = container.getHost();
   const port = container.getMappedPort(IMAP_PORT);
   const smtpPort = container.getMappedPort(SMTP_PORT);
-  const account = testAccount('test', 'alice', host, port, smtpPort);
-  const bob = testAccount('bob', 'bob', host, port, smtpPort);
-  const connectAs =
-    (password: string): ImapClientFactory =>
-    async (acc) => {
-      const client = new ImapFlow({
-        host: acc.imap.host,
-        port: acc.imap.port,
-        secure: false,
-        doSTARTTLS: false,
-        auth: { user: acc.username, pass: password },
-        logger: false,
-        disableAutoIdle: true,
-      });
-      await client.connect();
-      return client;
-    };
+  const { account, bob } = greenMailAccounts(host, port, smtpPort);
   const send: SmtpSend = async (acc, raw, envelope) => {
     const transport = createTransport({
       host: acc.smtp.host,
       port: acc.smtp.port,
       secure: false,
       ignoreTLS: true,
-      auth: { user: acc.username, pass: PASSWORD },
+      auth: { user: acc.username, pass: GREENMAIL_PASSWORD },
     });
     try {
       const info = await transport.sendMail({
@@ -94,7 +56,15 @@ export async function startGreenMail(): Promise<GreenMail> {
       transport.close();
     }
   };
-  return { container, account, bob, smtpPort, send, connect: connectAs(PASSWORD), connectAs };
+  return {
+    container,
+    account,
+    bob,
+    smtpPort,
+    send,
+    connect: connectAs(GREENMAIL_PASSWORD),
+    connectAs,
+  };
 }
 
 /**
@@ -127,7 +97,7 @@ export async function seed(gm: GreenMail): Promise<void> {
     port: gm.account.imap.port,
     secure: false,
     doSTARTTLS: false,
-    auth: { user: 'alice', pass: 'secret' },
+    auth: { user: 'alice', pass: GREENMAIL_PASSWORD },
     logger: false,
   });
   await client.connect();
