@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { searchAccounts } from '../aggregate/search.js';
+import { Gate } from '../gate.js';
 import { decodeCursor, decodeMessageId, decodeThreadId, encodeCursor } from '../ids.js';
 import type { Logger, LogTarget } from '../log.js';
 import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../mail/imap-provider.js';
@@ -23,6 +24,14 @@ export interface ToolDeps {
 }
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: true } as const;
+
+/**
+ * One attachment download at a time in the whole process, across accounts and sessions (D50):
+ * one costs about ten times the file in memory, and two on different accounts' connections stack.
+ * Module-level because buildMcpServer runs per request; the slot covers the download and the
+ * base64 copy, not the SDK's serialization of the result after it.
+ */
+const attachmentGate = new Gate(1);
 /** Most messages per page of search and list_drafts (spec: at most 50 per page). */
 export const PAGE_SIZE_LIMIT = 50;
 const pageSizeSchema = z.int().min(1).max(PAGE_SIZE_LIMIT).default(20);
@@ -180,20 +189,22 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     (args) =>
       run('download_attachment', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
-        const file = await providerOf(ref.account).downloadAttachment(ref, args.attachmentId);
-        return {
-          content: [
-            {
-              type: 'resource',
-              resource: {
-                uri: `mailmcp://attachment/${encodeURIComponent(args.messageId)}/${encodeURIComponent(args.attachmentId)}`,
-                mimeType: file.mimeType,
-                blob: file.data.toString('base64'),
+        return attachmentGate.run(async () => {
+          const file = await providerOf(ref.account).downloadAttachment(ref, args.attachmentId);
+          return {
+            content: [
+              {
+                type: 'resource',
+                resource: {
+                  uri: `mailmcp://attachment/${encodeURIComponent(args.messageId)}/${encodeURIComponent(args.attachmentId)}`,
+                  mimeType: file.mimeType,
+                  blob: file.data.toString('base64'),
+                },
               },
-            },
-            { type: 'text', text: `File name: ${file.filename}` },
-          ],
-        };
+              { type: 'text', text: `File name: ${file.filename}` },
+            ],
+          };
+        });
       }),
   );
 

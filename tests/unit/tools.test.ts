@@ -332,4 +332,56 @@ describe('tool calls', () => {
       { type: 'text', text: 'File name: a.pdf' },
     ]);
   });
+
+  it('downloads one attachment at a time across accounts and server instances', async () => {
+    const log: string[] = [];
+    const finishers = new Map<string, () => void>();
+    const slowDeps: ToolDeps = {
+      ...deps,
+      providerFor: (id) => ({
+        ...fakeProvider(account(id)),
+        downloadAttachment: async () => {
+          log.push(`start ${id}`);
+          await new Promise<void>((resolve) => finishers.set(id, resolve));
+          log.push(`end ${id}`);
+          return { filename: `${id}.pdf`, mimeType: 'application/pdf', data: Buffer.from(id) };
+        },
+      }),
+    };
+    // buildMcpServer runs per HTTP request, so each call gets its own server here too.
+    const call = async (acc: string): Promise<CallToolResult> => {
+      const server = buildMcpServer({ accounts: ACCOUNTS, scopedAccountId: undefined }, slowDeps);
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      const client = new Client({ name: 'test', version: '0.0.0' });
+      await client.connect(clientTransport);
+      clients.push(client);
+      const messageId = encodeMessageId({
+        account: acc,
+        mailbox: 'INBOX',
+        uidValidity: '1',
+        uid: 1,
+      });
+      return client.callTool({
+        name: 'download_attachment',
+        arguments: { messageId, attachmentId: '2' },
+      });
+    };
+    const waitFor = async (id: string): Promise<void> => {
+      while (!finishers.has(id)) await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    const first = call('a');
+    await waitFor('a');
+    const second = call('b');
+    // b's request reaches the tool while a's download still runs, and has to wait.
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    expect(log).toEqual(['start a']);
+    finishers.get('a')?.();
+    await first;
+    await waitFor('b');
+    expect(log).toEqual(['start a', 'end a', 'start b']);
+    finishers.get('b')?.();
+    await second;
+  });
 });
