@@ -21,7 +21,9 @@ import { assertCurrent, assertOwnAccount, messageGone } from './ref-checks.js';
 import { threadLocation } from './thread-locate.js';
 import {
   collectAttachments,
+  findPart,
   messageDate,
+  minDecodedSize,
   messageThreadId,
   receivedDate,
   replyToAddresses,
@@ -42,6 +44,13 @@ import type {
 
 export const ATTACHMENT_LIMIT_BYTES = 12 * 1024 * 1024;
 export const THREAD_MESSAGE_LIMIT = 50;
+
+function attachmentTooLarge(): MailError {
+  return new MailError(
+    'too_large',
+    `The attachment is larger than ${String(ATTACHMENT_LIMIT_BYTES)} bytes.`,
+  );
+}
 
 export class ImapMailProvider implements MailProvider {
   constructor(
@@ -129,6 +138,11 @@ export class ImapMailProvider implements MailProvider {
             `Attachment ${attachmentId} not found; use get_message to list attachments.`,
           );
         }
+        // Refused on the server's size first: the download alone costs memory (D49).
+        const part = findPart(msg.bodyStructure, attachmentId);
+        if (minDecodedSize(info.size, part?.encoding) > ATTACHMENT_LIMIT_BYTES) {
+          throw attachmentTooLarge();
+        }
         const download = await client.download(String(ref.uid), attachmentId, {
           uid: true,
           maxBytes: ATTACHMENT_LIMIT_BYTES + 1,
@@ -136,12 +150,7 @@ export class ImapMailProvider implements MailProvider {
         if (download.content === undefined)
           throw new MailError('not_found', 'Attachment content not found.');
         const data = await buffer(download.content);
-        if (data.length > ATTACHMENT_LIMIT_BYTES) {
-          throw new MailError(
-            'too_large',
-            `The attachment is larger than ${String(ATTACHMENT_LIMIT_BYTES)} bytes.`,
-          );
-        }
+        if (data.length > ATTACHMENT_LIMIT_BYTES) throw attachmentTooLarge();
         return { filename: info.filename, mimeType: info.mimeType, data };
       }),
     );

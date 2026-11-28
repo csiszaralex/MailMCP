@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { FetchMessageObject, MessageStructureObject } from 'imapflow';
 import {
   collectAttachments,
+  findPart,
   messageDate,
+  minDecodedSize,
   receivedDate,
   replyToAddresses,
   textParts,
@@ -144,6 +146,71 @@ describe('collectAttachments with an attached message', () => {
       { attachmentId: '2', filename: 'forwarded.eml', mimeType: 'message/rfc822', size: 5000 },
       { attachmentId: '3', filename: 'message.eml', mimeType: 'message/rfc822', size: 700 },
     ]);
+  });
+});
+
+describe('findPart', () => {
+  const structure: MessageStructureObject = {
+    type: 'multipart/mixed',
+    childNodes: [
+      { part: '1', type: 'text/plain', size: 10 },
+      {
+        part: '2',
+        type: 'message/rfc822',
+        size: 500,
+        childNodes: [{ part: '2.1', type: 'text/plain', size: 20 }],
+      },
+      { part: '3', type: 'image/png', encoding: 'base64', size: 900 },
+    ],
+  };
+
+  it('finds a leaf part and an attached mail by their attachmentId', () => {
+    expect(findPart(structure, '3')?.encoding).toBe('base64');
+    expect(findPart(structure, '2')?.size).toBe(500);
+  });
+
+  it('does not descend into an attached mail, as collectAttachments does not', () => {
+    expect(findPart(structure, '2.1')).toBeUndefined();
+  });
+
+  it('names the only part of a single-part message "1"', () => {
+    const single: MessageStructureObject = { type: 'application/pdf', size: 42 };
+    expect(findPart(single, '1')).toBe(single);
+    expect(findPart(undefined, '1')).toBeUndefined();
+  });
+});
+
+describe('minDecodedSize', () => {
+  /** base64 of `bytes` random-looking bytes in lines of `line` characters with CRLF. */
+  function base64Size(bytes: number, line: number): number {
+    const chars = Math.ceil(bytes / 3) * 4;
+    return chars + Math.ceil(chars / line) * 2;
+  }
+
+  it('stays under the real size of base64 in 76 and 64 character lines', () => {
+    for (const line of [76, 64]) {
+      for (const bytes of [1, 2, 3, 47, 48, 49, 14_200_000, 14_200_001, 14_200_002]) {
+        expect(minDecodedSize(base64Size(bytes, line), 'BASE64')).toBeLessThanOrEqual(bytes);
+      }
+      expect(minDecodedSize(base64Size(14_200_000, line), 'base64')).toBeGreaterThan(
+        14_200_000 * 0.98,
+      );
+    }
+  });
+
+  it('stays under the real size of base64 without line breaks', () => {
+    expect(minDecodedSize(Math.ceil(9_000_000 / 3) * 4, 'base64')).toBeLessThanOrEqual(9_000_000);
+  });
+
+  it('takes identity encodings at face value and quoted-printable as a third', () => {
+    for (const encoding of ['7bit', '8bit', 'binary', undefined]) {
+      expect(minDecodedSize(3000, encoding)).toBe(3000);
+    }
+    expect(minDecodedSize(3000, 'quoted-printable')).toBe(1000);
+  });
+
+  it('gives no bound for an unknown encoding', () => {
+    expect(minDecodedSize(3000, 'x-uuencode')).toBe(0);
   });
 });
 
