@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  ALLOWED_CLIENT_ORIGINS,
+  ALLOWED_CLIENT_IDS,
   CIMD_FAILURE_TTL_MS,
   CIMD_MAX_CONCURRENT_FETCHES,
   CimdError,
@@ -23,6 +23,7 @@ const CLAUDE_CODE_DOC = {
   token_endpoint_auth_method: 'none',
 };
 const CLAUDE_CODE_URIS = CLAUDE_CODE_DOC.redirect_uris;
+const CONNECTOR_ID = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 
 type FetchMock = ReturnType<typeof vi.fn<typeof fetch>>;
 
@@ -64,8 +65,8 @@ afterEach(() => {
 });
 
 describe('CimdResolver', () => {
-  it('allows exactly claude.ai and claude.com', () => {
-    expect(ALLOWED_CLIENT_ORIGINS).toEqual(['https://claude.ai', 'https://claude.com']);
+  it('allows exactly the measured claude.ai connector and Claude Code ids', () => {
+    expect(ALLOWED_CLIENT_IDS).toEqual([CONNECTOR_ID, CLAUDE_CODE_ID]);
   });
 
   it('resolves the Claude Code document with a manual-redirect JSON fetch', async () => {
@@ -136,11 +137,12 @@ describe('CimdResolver', () => {
           releases.set(input, resolve);
         }),
     );
-    const resolver = new CimdResolver(fetchFn, () => START);
     const ids = Array.from(
       { length: CIMD_MAX_CONCURRENT_FETCHES },
       (_, i) => `https://claude.ai/client-${String(i)}`,
     );
+    // The cap needs more distinct ids than production allows.
+    const resolver = new CimdResolver(fetchFn, () => START, [...ids, CLAUDE_CODE_ID]);
     const running = ids.map((id) => resolver.resolve(id));
     await vi.waitFor(() => {
       expect(fetchFn).toHaveBeenCalledTimes(CIMD_MAX_CONCURRENT_FETCHES);
@@ -166,6 +168,15 @@ describe('CimdResolver', () => {
 
   it.each([
     'https://evil.example/x',
+    'https://claude.ai/x',
+    'https://claude.ai/oauth/other-client-metadata',
+    'https://claude.com/oauth/claude-code-client-metadata',
+    'http://claude.ai/oauth/claude-code-client-metadata',
+    'https://claude.ai/oauth/claude-code-client-metadata/',
+    'https://claude.ai/oauth/claude-code-client-metadata?x=1',
+    'https://claude.ai/oauth/claude-code-client-metadata#frag',
+    'https://CLAUDE.ai/oauth/claude-code-client-metadata',
+    'https://claude.ai:443/oauth/claude-code-client-metadata',
     'http://claude.ai/x',
     'https://claude.ai.evil.example/x',
     'https://claude.ai',
@@ -181,10 +192,28 @@ describe('CimdResolver', () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
-  it('accepts a claude.com client id', async () => {
-    const id = 'https://claude.com/oauth/client';
+  it.each([CONNECTOR_ID, CLAUDE_CODE_ID])('accepts the allowed id %s', async (id) => {
     const { resolver } = setup(() => jsonResponse({ ...CLAUDE_CODE_DOC, client_id: id }));
     await expect(resolver.resolve(id)).resolves.toMatchObject({ clientId: id });
+  });
+
+  it('fetches only the ids it is given in place of the default list', async () => {
+    const id = 'https://claude.ai/test-client';
+    const fetchFn = vi.fn<typeof fetch>(() =>
+      Promise.resolve(jsonResponse({ ...CLAUDE_CODE_DOC, client_id: id })),
+    );
+    const resolver = new CimdResolver(fetchFn, () => START, [id]);
+    await expect(resolver.resolve(id)).resolves.toMatchObject({ clientId: id });
+    await expect(resolver.resolve(CLAUDE_CODE_ID)).rejects.toBeInstanceOf(CimdError);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a non-https id even when a custom list names it', async () => {
+    const id = 'http://claude.ai/test-client';
+    const { fetchFn } = setup(() => jsonResponse(CLAUDE_CODE_DOC));
+    const resolver = new CimdResolver(fetchFn, () => START, [id]);
+    await expect(resolver.resolve(id)).rejects.toBeInstanceOf(CimdError);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it.each([
