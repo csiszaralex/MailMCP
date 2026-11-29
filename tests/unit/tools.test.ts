@@ -8,7 +8,7 @@ import type { MailProvider, MessageDetail, MessageSummary } from '../../src/mail
 import { encodeMessageId, encodeThreadId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
 import { MailError } from '../../src/errors.js';
-import { PAGE_SIZE_LIMIT } from '../../src/tools/read-tools.js';
+import { ATTACHMENT_SIZE_NOTE, PAGE_SIZE_LIMIT } from '../../src/tools/read-tools.js';
 import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../../src/mail/imap-provider.js';
 import { SERVER_INFO } from '../../src/server.js';
 import { parseJsonText } from '../../src/boundary.js';
@@ -121,6 +121,9 @@ describe('tool list', () => {
       `max ${String(ATTACHMENT_LIMIT_BYTES / (1024 * 1024))} MB`,
     );
     expect(describe('get_thread')).toContain(`newest ${String(THREAD_MESSAGE_LIMIT)}`);
+    for (const name of ['get_message', 'get_thread', 'get_draft']) {
+      expect(describe(name), name).toContain(ATTACHMENT_SIZE_NOTE);
+    }
     for (const name of ['search', 'list_drafts']) {
       const schema = tools.find((t) => t.name === name)?.inputSchema;
       expect(schema?.properties?.pageSize, name).toMatchObject({ maximum: PAGE_SIZE_LIMIT });
