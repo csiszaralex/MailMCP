@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { FetchMessageObject, MessageStructureObject } from 'imapflow';
 import {
+  collectAttachmentParts,
   collectAttachments,
-  findPart,
   messageDate,
   minDecodedSize,
   receivedDate,
@@ -149,34 +149,30 @@ describe('collectAttachments with an attached message', () => {
   });
 });
 
-describe('findPart', () => {
-  const structure: MessageStructureObject = {
-    type: 'multipart/mixed',
-    childNodes: [
-      { part: '1', type: 'text/plain', size: 10 },
-      {
-        part: '2',
-        type: 'message/rfc822',
-        size: 500,
-        childNodes: [{ part: '2.1', type: 'text/plain', size: 20 }],
-      },
-      { part: '3', type: 'image/png', encoding: 'base64', size: 900 },
-    ],
-  };
-
-  it('finds a leaf part and an attached mail by their attachmentId', () => {
-    expect(findPart(structure, '3')?.encoding).toBe('base64');
-    expect(findPart(structure, '2')?.size).toBe(500);
-  });
-
-  it('does not descend into an attached mail, as collectAttachments does not', () => {
-    expect(findPart(structure, '2.1')).toBeUndefined();
-  });
-
-  it('names the only part of a single-part message "1"', () => {
-    const single: MessageStructureObject = { type: 'application/pdf', size: 42 };
-    expect(findPart(single, '1')).toBe(single);
-    expect(findPart(undefined, '1')).toBeUndefined();
+describe('collectAttachmentParts', () => {
+  it('carries each attachment with the encoding its BODYSTRUCTURE names', () => {
+    const structure: MessageStructureObject = {
+      type: 'multipart/mixed',
+      childNodes: [
+        { part: '1', type: 'text/plain', size: 10 },
+        {
+          part: '2',
+          type: 'message/rfc822',
+          encoding: '7bit',
+          size: 500,
+          childNodes: [{ part: '2.1', type: 'text/plain', size: 20 }],
+        },
+        { part: '3', type: 'image/png', encoding: 'base64', size: 900, disposition: 'attachment' },
+        { part: '4', type: 'application/pdf', size: 30, disposition: 'attachment' },
+      ],
+    };
+    const parts = collectAttachmentParts(structure);
+    expect(parts.map((p) => [p.info.attachmentId, p.encoding])).toEqual([
+      ['2', '7bit'],
+      ['3', 'base64'],
+      ['4', undefined],
+    ]);
+    expect(collectAttachments(structure)).toEqual(parts.map((p) => p.info));
   });
 });
 
@@ -202,14 +198,29 @@ describe('minDecodedSize', () => {
     expect(minDecodedSize(Math.ceil(9_000_000 / 3) * 4, 'base64')).toBeLessThanOrEqual(9_000_000);
   });
 
-  it('takes identity encodings at face value and quoted-printable as a third', () => {
-    for (const encoding of ['7bit', '8bit', 'binary', undefined]) {
+  it('takes identity encodings at face value', () => {
+    for (const encoding of ['7bit', '8bit', 'BINARY']) {
       expect(minDecodedSize(3000, encoding)).toBe(3000);
     }
-    expect(minDecodedSize(3000, 'quoted-printable')).toBe(1000);
   });
 
-  it('gives no bound for an unknown encoding', () => {
+  it('stays under the real size of fully escaped quoted-printable in 76 and 64 character lines', () => {
+    /** Every byte as "=XX", lines of `line` characters ending in a soft break "=" + CRLF. */
+    const escapedSize = (bytes: number, line: number): number => {
+      const perLine = Math.floor((line - 1) / 3);
+      return bytes * 3 + Math.ceil(bytes / perLine) * 3;
+    };
+    for (const line of [76, 64]) {
+      for (const bytes of [1, 20, 21, 22, 12_098_955, 12_582_912]) {
+        expect(minDecodedSize(escapedSize(bytes, line), 'quoted-printable')).toBeLessThanOrEqual(
+          bytes,
+        );
+      }
+    }
+  });
+
+  it('gives no bound for a missing or unknown encoding', () => {
+    expect(minDecodedSize(3000, undefined)).toBe(0);
     expect(minDecodedSize(3000, 'x-uuencode')).toBe(0);
   });
 });

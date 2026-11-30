@@ -20,8 +20,8 @@ import {
 import { assertCurrent, assertOwnAccount, messageGone } from './ref-checks.js';
 import { threadLocation } from './thread-locate.js';
 import {
+  collectAttachmentParts,
   collectAttachments,
-  findPart,
   messageDate,
   minDecodedSize,
   messageThreadId,
@@ -129,18 +129,18 @@ export class ImapMailProvider implements MailProvider {
           { uid: true },
         );
         if (msg === false) throw new MailError('not_found', 'Message not found.');
-        const info = collectAttachments(msg.bodyStructure).find(
-          (a) => a.attachmentId === attachmentId,
+        const part = collectAttachmentParts(msg.bodyStructure).find(
+          (p) => p.info.attachmentId === attachmentId,
         );
-        if (info === undefined) {
+        if (part === undefined) {
           throw new MailError(
             'not_found',
             `Attachment ${attachmentId} not found; use get_message to list attachments.`,
           );
         }
+        const { info } = part;
         // Refused on the server's size first: the download alone costs memory (D49).
-        const part = findPart(msg.bodyStructure, attachmentId);
-        if (minDecodedSize(info.size, part?.encoding) > ATTACHMENT_LIMIT_BYTES) {
+        if (minDecodedSize(info.size, part.encoding) > ATTACHMENT_LIMIT_BYTES) {
           throw attachmentTooLarge();
         }
         const download = await client.download(String(ref.uid), attachmentId, {

@@ -55,80 +55,67 @@ export function receivedDate(msg: FetchMessageObject): string | null {
   return isoDate(msg.internalDate);
 }
 
-export function collectAttachments(
+/** An attachment with the transfer encoding its BODYSTRUCTURE names (undefined when it names none). */
+export interface AttachmentPart {
+  info: AttachmentInfo;
+  encoding: string | undefined;
+}
+
+/** Every attachment of a message, with its encoding for minDecodedSize. */
+export function collectAttachmentParts(
   structure: MessageStructureObject | undefined,
-): AttachmentInfo[] {
+): AttachmentPart[] {
   if (structure === undefined) return [];
   const filename = structure.dispositionParameters?.filename ?? structure.parameters?.name;
+  const part = (fallbackName: string): AttachmentPart => ({
+    info: {
+      attachmentId: structure.part ?? '1',
+      filename: filename ?? fallbackName,
+      mimeType: structure.type,
+      size: structure.size ?? 0,
+    },
+    encoding: structure.encoding,
+  });
   // An attached mail is one attachment; its own parts belong to it, not to this message.
-  if (structure.type === 'message/rfc822') {
-    return [
-      {
-        attachmentId: structure.part ?? '1',
-        filename: filename ?? 'message.eml',
-        mimeType: structure.type,
-        size: structure.size ?? 0,
-      },
-    ];
-  }
+  if (structure.type === 'message/rfc822') return [part('message.eml')];
   if (structure.childNodes !== undefined && structure.childNodes.length > 0) {
-    return structure.childNodes.flatMap((child) => collectAttachments(child));
+    return structure.childNodes.flatMap((child) => collectAttachmentParts(child));
   }
   const isAttachment =
     structure.disposition === 'attachment' ||
     (filename !== undefined && !structure.type.startsWith('text/'));
-  if (!isAttachment) return [];
-  return [
-    {
-      attachmentId: structure.part ?? '1',
-      filename: filename ?? 'attachment',
-      mimeType: structure.type,
-      size: structure.size ?? 0,
-    },
-  ];
+  return isAttachment ? [part('attachment')] : [];
+}
+
+export function collectAttachments(
+  structure: MessageStructureObject | undefined,
+): AttachmentInfo[] {
+  return collectAttachmentParts(structure).map((p) => p.info);
 }
 
 /**
- * The body structure node of a leaf part or an attached mail, by the attachmentId
- * collectAttachments gives it (a single-part message's only part is "1").
+ * Encoded lines are assumed to carry at least this many characters before their CRLF. RFC 2045
+ * allows up to 76 for base64 and quoted-printable, and mailers write 76.
  */
-export function findPart(
-  structure: MessageStructureObject | undefined,
-  part: string,
-): MessageStructureObject | undefined {
-  if (structure === undefined) return undefined;
-  const isLeaf =
-    structure.type === 'message/rfc822' ||
-    structure.childNodes === undefined ||
-    structure.childNodes.length === 0;
-  if (isLeaf) return (structure.part ?? '1') === part ? structure : undefined;
-  for (const child of structure.childNodes ?? []) {
-    const found = findPart(child, part);
-    if (found !== undefined) return found;
-  }
-  return undefined;
-}
-
-/** base64 lines are assumed to carry at least this many characters before their CRLF. */
-const MIN_BASE64_LINE = 64;
+const MIN_LINE = 64;
 
 /**
  * A lower bound of a part's decoded size from its encoded size on the server, so an attachment
- * that cannot fit a limit is refused before it is downloaded. base64 assumes lines of at least
- * MIN_BASE64_LINE characters (RFC 2045 allows up to 76, and mailers write 76); with shorter lines
- * the bound overstates the file by a few percent. Quoted-printable shrinks to a third at most. An
- * unknown encoding gives no bound.
+ * that cannot fit a limit is refused before it is downloaded (D49). With lines shorter than
+ * MIN_LINE the bound can overstate the file by a few percent. A missing or unknown encoding gives
+ * no bound.
  */
 export function minDecodedSize(size: number, encoding: string | undefined): number {
-  switch ((encoding ?? '7bit').toLowerCase()) {
+  if (encoding === undefined) return 0;
+  switch (encoding.toLowerCase()) {
     case 'base64':
       // Minus 3 bytes: the last line's CRLF and up to two "=" padding characters carry no data.
-      return Math.max(
-        0,
-        Math.floor((((size * MIN_BASE64_LINE) / (MIN_BASE64_LINE + 2)) * 3) / 4) - 3,
-      );
-    case 'quoted-printable':
-      return Math.floor(size / 3);
+      return Math.max(0, Math.floor((((size * MIN_LINE) / (MIN_LINE + 2)) * 3) / 4) - 3);
+    case 'quoted-printable': {
+      // The densest case: every byte escaped as "=XX", each line ending in a soft break "=" + CRLF.
+      const bytesPerLine = Math.floor((MIN_LINE - 1) / 3);
+      return Math.floor((size * bytesPerLine) / (MIN_LINE + 2));
+    }
     case '7bit':
     case '8bit':
     case 'binary':

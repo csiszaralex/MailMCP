@@ -2,6 +2,7 @@ import { Readable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type {
   DownloadObject,
+  DownloadOptions,
   FetchMessageObject,
   FetchQueryObject,
   MailboxObject,
@@ -41,6 +42,7 @@ const STRUCTURE: MessageStructureObject = {
       type: 'application/pdf',
       disposition: 'attachment',
       dispositionParameters: { filename: 'big.pdf' },
+      encoding: 'base64',
       size: 30 * 1024 * 1024,
     },
   ],
@@ -50,6 +52,8 @@ interface Fake {
   client: ImapClient;
   fetchQueries: FetchQueryObject[];
   downloads: { uid: string; part: string }[];
+  /** The options of every download call, in order. */
+  downloadOptions: (DownloadOptions | undefined)[];
 }
 
 function fakeServer(
@@ -61,6 +65,7 @@ function fakeServer(
 ): Fake {
   const fetchQueries: FetchQueryObject[] = [];
   const downloads: { uid: string; part: string }[] = [];
+  const downloadOptions: (DownloadOptions | undefined)[] = [];
   const message = (uid: number): FetchMessageObject => ({
     seq: uid,
     uid,
@@ -87,8 +92,9 @@ function fakeServer(
       fetchQueries.push(query);
       return Promise.resolve(message(Number(uid)));
     },
-    download: (uid: string, part: string) => {
+    download: (uid: string, part: string, options?: DownloadOptions) => {
       downloads.push({ uid, part });
+      downloadOptions.push(options);
       const result: DownloadObject = {
         meta: { contentType: 'text/plain', charset: 'utf-8' },
         content: Readable.from([Buffer.from(partText)]),
@@ -98,7 +104,7 @@ function fakeServer(
     on: () => undefined,
     logout: () => Promise.resolve(),
   } as Partial<ImapClient> as ImapClient;
-  return { client, fetchQueries, downloads };
+  return { client, fetchQueries, downloads, downloadOptions };
 }
 
 function providerFor(fake: Fake): ImapMailProvider {
@@ -201,6 +207,18 @@ describe('ImapMailProvider attachment size', () => {
     const fake = fakeServer([4], [4], withAttachment(encoded), 'png bytes');
     const file = await providerFor(fake).downloadAttachment(REF, '2');
     expect(file.data.toString()).toBe('png bytes');
+    expect(fake.downloads).toEqual([{ uid: '4', part: '2' }]);
+    expect(fake.downloadOptions).toEqual([{ uid: true, maxBytes: ATTACHMENT_LIMIT_BYTES + 1 }]);
+  });
+
+  it('refuses after the download when the server gave no bound and the file is too large', async () => {
+    const structure = withAttachment(100);
+    const attachment = structure.childNodes?.[1];
+    if (attachment !== undefined) attachment.encoding = 'x-uuencode';
+    const fake = fakeServer([4], [4], structure, 'x'.repeat(ATTACHMENT_LIMIT_BYTES + 1));
+    await expect(providerFor(fake).downloadAttachment(REF, '2')).rejects.toMatchObject({
+      code: 'too_large',
+    });
     expect(fake.downloads).toEqual([{ uid: '4', part: '2' }]);
   });
 });
