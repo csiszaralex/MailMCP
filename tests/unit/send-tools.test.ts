@@ -13,6 +13,7 @@ import type { MailWriter } from '../../src/mail/write-types.js';
 import { OUTGOING_ATTACHMENTS_LIMIT_BYTES } from '../../src/mail/compose.js';
 import { encodeMessageId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
+import { callWhileHeld } from './heavy-fixture.js';
 
 const SEND_TOOLS = ['forward', 'reply', 'send'];
 
@@ -379,5 +380,39 @@ describe('forward', () => {
     const res = await call('forward', { messageId: idOf('b'), to: ['bob@example.org'] });
     expect(textOf(res)).toContain('not_permitted');
     expect(writerCalls).toEqual([]);
+  });
+});
+
+describe('memory-heavy send calls (D50)', () => {
+  const FILE = { content: Buffer.from('file').toString('base64'), filename: 'a.txt' };
+  const HEAVY: [string, Record<string, string | object>, string][] = [
+    ['send', { account: 'c', to: ['bob@example.org'], attachments: [FILE] }, 'send'],
+    ['send', { draftId: idOf('c', 4) }, 'sendDraft'],
+    ['reply', { messageId: idOf('c', 7), body: 'Hi', attachments: [FILE] }, 'reply'],
+    ['forward', { messageId: idOf('c', 8), to: ['bob@example.org'] }, 'forward'],
+  ];
+
+  it.each(HEAVY)('%s %j waits for the shared slot', async (name, args, method) => {
+    const { reachedWhileHeld, result } = await callWhileHeld(
+      () => call(name, args),
+      () => writerCalls.length > 0,
+    );
+    expect(reachedWhileHeld).toBe(false);
+    expect(result.isError).toBeFalsy();
+    expect(writerCalls.map((c) => c.method)).toEqual([method]);
+  });
+
+  const CHEAP: [string, Record<string, string | object>][] = [
+    ['send', { account: 'c', to: ['bob@example.org'], body: 'Hi' }],
+    ['reply', { messageId: idOf('c', 7), body: 'Hi' }],
+  ];
+
+  it.each(CHEAP)('%s %j does not wait behind a heavy call', async (name, args) => {
+    const { reachedWhileHeld, result } = await callWhileHeld(
+      () => call(name, args),
+      () => writerCalls.length > 0,
+    );
+    expect(reachedWhileHeld).toBe(true);
+    expect(result.isError).toBeFalsy();
   });
 });

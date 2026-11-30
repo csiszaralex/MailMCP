@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 import { MailError } from '../errors.js';
 import { decodeMessageId, decodeThreadId } from '../ids.js';
 import type { LogTarget } from '../log.js';
@@ -14,6 +14,7 @@ import {
   toOutgoing,
   type CompositionInput,
 } from './compose-schema.js';
+import { runHeavy, runHeavyIf } from './heavy.js';
 import type { ToolDeps } from './read-tools.js';
 import { jsonResult, toolRunner, UNTRUSTED_NOTE } from './result.js';
 import {
@@ -135,6 +136,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
       replyToMessageId?: string | undefined;
       account?: string | undefined;
     },
+    ctx: ServerContext,
   ) =>
     run('create_draft', accountTarget(args.account), async () => {
       const writer = writerOf(onlyAccount(args.account));
@@ -143,7 +145,10 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
         args.replyToMessageId === undefined ? undefined : decodeMessageId(args.replyToMessageId);
       // The reply id must be on this endpoint and of the draft's own account (D15).
       if (replyTo !== undefined) assertOwnAccount(writer.account, inScope(replyTo.account).id);
-      return jsonResult(await writer.createDraft(composition, replyTo));
+      // A reply draft without attachments holds only the original's text, like reply.
+      return runHeavyIf(composition.attachments.length > 0, ctx.mcpReq.signal, async () =>
+        jsonResult(await writer.createDraft(composition, replyTo)),
+      );
     });
 
   const labelFields = {
@@ -217,10 +222,15 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
       }),
       annotations: WRITE,
     },
-    (args) =>
+    (args, ctx) =>
       run('update_draft', messageTarget(args.draftId), async () => {
         const ref = decodeMessageId(args.draftId);
-        return jsonResult(await writerOf(ref.account).updateDraft(ref, draftPatch(args)));
+        const writer = writerOf(ref.account);
+        const patch = draftPatch(args);
+        // Always: the stored draft is read back whole, attachments included, even when they go.
+        return runHeavy(ctx.mcpReq.signal, async () =>
+          jsonResult(await writer.updateDraft(ref, patch)),
+        );
       }),
   );
 

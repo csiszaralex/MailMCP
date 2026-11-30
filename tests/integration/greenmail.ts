@@ -1,10 +1,17 @@
 import { ImapFlow } from 'imapflow';
-import { createTransport } from 'nodemailer';
 import { GenericContainer, type StartedTestContainer, Wait } from 'testcontainers';
-import type { Account, MailboxOverrides } from '../../src/config/types.js';
+import type { Account } from '../../src/config/types.js';
 import type { ImapClientFactory } from '../../src/imap/client.js';
 import type { SmtpSend } from '../../src/smtp/sender.js';
-import { connectAs, GREENMAIL_PASSWORD, greenMailAccounts } from './greenmail-client.js';
+import {
+  connectAs,
+  GREENMAIL_PASSWORD,
+  greenMailAccounts,
+  plainSmtpSend,
+  WRITE_MAILBOXES,
+} from './greenmail-client.js';
+
+export { WRITE_MAILBOXES };
 
 export const GREENMAIL_IMAGE = 'greenmail/standalone:2.1.15';
 const IMAP_PORT = 3143;
@@ -17,7 +24,7 @@ export interface GreenMail {
   /** bob@example.com, on the same server. */
   bob: Account;
   smtpPort: number;
-  /** Plaintext SMTP with the sending account's password: only tests may send without TLS. */
+  /** plainSmtpSend: plaintext SMTP, only for tests. */
   send: SmtpSend;
   /** Plaintext factory with the right password: only tests may connect without TLS. */
   connect: ImapClientFactory;
@@ -38,46 +45,16 @@ export async function startGreenMail(): Promise<GreenMail> {
   const port = container.getMappedPort(IMAP_PORT);
   const smtpPort = container.getMappedPort(SMTP_PORT);
   const { account, bob } = greenMailAccounts(host, port, smtpPort);
-  const send: SmtpSend = async (acc, raw, envelope) => {
-    const transport = createTransport({
-      host: acc.smtp.host,
-      port: acc.smtp.port,
-      secure: false,
-      ignoreTLS: true,
-      auth: { user: acc.username, pass: GREENMAIL_PASSWORD },
-    });
-    try {
-      const info = await transport.sendMail({
-        envelope: { from: envelope.from, to: envelope.to },
-        raw,
-      });
-      return { rejected: info.rejected };
-    } finally {
-      transport.close();
-    }
-  };
   return {
     container,
     account,
     bob,
     smtpPort,
-    send,
+    send: plainSmtpSend,
     connect: connectAs(GREENMAIL_PASSWORD),
     connectAs,
   };
 }
-
-/**
- * Mailbox overrides for writer tests. GreenMail sends no SPECIAL-USE flags, so the overrides keep
- * the tests independent of imapflow guessing special use from folder names. seed() creates them.
- */
-export const WRITE_MAILBOXES = {
-  drafts: 'Drafts',
-  sent: 'Sent',
-  trash: 'Trash',
-  junk: 'Junk',
-  archive: 'Archive',
-} satisfies MailboxOverrides;
 
 function mail(lines: string[]): Buffer {
   return Buffer.from(lines.join('\r\n'));

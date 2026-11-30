@@ -9,8 +9,9 @@ import { z } from 'zod';
 import { MCP_PATH } from '../src/auth/resources.js';
 import type { Account } from '../src/config/types.js';
 import { encodeMessageId } from '../src/ids.js';
+import { OUTGOING_ATTACHMENTS_LIMIT_BYTES } from '../src/mail/compose.js';
 import { ATTACHMENT_LIMIT_BYTES } from '../src/mail/imap-provider.js';
-import { GREENMAIL_PASSWORD } from '../tests/integration/greenmail-client.js';
+import { GREENMAIL_PASSWORD, WRITE_MAILBOXES } from '../tests/integration/greenmail-client.js';
 import { type GreenMail, startGreenMail } from '../tests/integration/greenmail.js';
 import {
   type Command,
@@ -23,42 +24,67 @@ import {
 } from './attachment-memory-protocol.js';
 
 /**
- * How much memory download_attachment costs the server, end to end: IMAP fetch, base64, the
- * JSON-RPC answer and the HTTP response. GreenMail holds the mails; every scenario starts a fresh
- * server process (attachment-memory-server.ts) with the production heap limit, so its
- * process.resourceUsage().maxRSS is that scenario's peak, and neither this process (the MCP
+ * How much memory an attachment costs the server, end to end: download_attachment (IMAP fetch,
+ * base64, the JSON-RPC answer and the HTTP response), and send or forward with an attachment (the
+ * MIME build, SMTP to GreenMail and the Sent copy). GreenMail holds the mails; every scenario
+ * starts a fresh server process (attachment-memory-server.ts) with the production heap limit, so
+ * its process.resourceUsage().maxRSS is that scenario's peak, and neither this process (the MCP
  * client and its copies of the answer) nor GreenMail counts.
  *
  *   pnpm exec tsx scripts/measure-attachment-memory.ts [--ok-mib 11.5] [--large-mib 14] [--n 3]
- *     [--heap-mib 170] [--scenarios one,sequential,parallel,too-large,two-accounts]
+ *     [--forward-mib 9.9] [--heap-mib 170] [--scenarios one,sequential,parallel,too-large,
+ *     two-accounts,send,send-two-accounts,forward,forward-two-accounts]
  *
  * two-accounts downloads the ok attachment of alice and of bob at once: two accounts have two
- * ImapPool entries, so two IMAP connections, and their downloads do not wait for each other.
+ * ImapPool entries, so two IMAP connections; only the shared slot of memory-heavy calls
+ * (runHeavy) keeps the downloads apart. send sends one mail from alice with a
+ * SEND_ATTACHMENT_BYTES attachment; alice is not a Gmail account, so the writer builds the MIME
+ * twice, for SMTP and for the Sent copy. forward forwards alice's mail with a --forward-mib
+ * attachment. The -two-accounts variants run the same call on alice and on bob at once.
  */
 
 const MIB = 1024 * 1024;
 const SERVER_SCRIPT = fileURLToPath(new URL('./attachment-memory-server.ts', import.meta.url));
 /** A real mailer's base64 line: 76 characters and CRLF (RFC 2045). */
 const BASE64_LINE = 76;
-const SCENARIOS = ['one', 'sequential', 'parallel', 'too-large', 'two-accounts'] as const;
+const SCENARIOS = [
+  'one',
+  'sequential',
+  'parallel',
+  'too-large',
+  'two-accounts',
+  'send',
+  'send-two-accounts',
+  'forward',
+  'forward-two-accounts',
+] as const;
 type Scenario = (typeof SCENARIOS)[number];
+/** 1 KiB under the outgoing limit, so the send is accepted. */
+const SEND_ATTACHMENT_BYTES = OUTGOING_ATTACHMENTS_LIMIT_BYTES - 1024;
+/** Where the measured sends and forwards go: a GreenMail user, so SMTP accepts it. */
+const RECIPIENT = 'bob@example.com';
 
 const { values: options } = parseArgs({
   options: {
     'ok-mib': { type: 'string', default: '11.5' },
     'large-mib': { type: 'string', default: '14' },
     n: { type: 'string', default: '3' },
+    'forward-mib': { type: 'string', default: '9.9' },
     'heap-mib': { type: 'string', default: '170' },
     scenarios: { type: 'string', default: SCENARIOS.join(',') },
   },
 });
 const okBytes = Math.round(Number(options['ok-mib']) * MIB);
 const largeBytes = Math.round(Number(options['large-mib']) * MIB);
+const forwardBytes = Math.round(Number(options['forward-mib']) * MIB);
 const n = Number(options.n);
 const heapMib = Number(options['heap-mib']);
 const scenarios = options.scenarios.split(',').map((s) => z.enum(SCENARIOS).parse(s));
 if (okBytes > ATTACHMENT_LIMIT_BYTES) throw new Error('--ok-mib is above ATTACHMENT_LIMIT_BYTES');
 if (largeBytes <= ATTACHMENT_LIMIT_BYTES) throw new Error('--large-mib is not above the limit');
+if (forwardBytes > OUTGOING_ATTACHMENTS_LIMIT_BYTES) {
+  throw new Error('--forward-mib is above OUTGOING_ATTACHMENTS_LIMIT_BYTES');
+}
 
 function mailWithAttachment(to: string, subject: string, filename: string, data: Buffer): Buffer {
   const base64 = data.toString('base64');
@@ -94,9 +120,13 @@ interface Mails {
   warmup: string;
   ok: string;
   large: string;
+  forward: string;
 }
 
-/** Appends the three test mails to the account's INBOX and returns their message ids. */
+/**
+ * Creates the WRITE_MAILBOXES folders the server's writer uses (the Sent copy goes there),
+ * appends the four test mails to the account's INBOX and returns their message ids.
+ */
 async function seedMails(account: Account): Promise<Mails> {
   const client = new ImapFlow({
     host: account.imap.host,
@@ -107,11 +137,13 @@ async function seedMails(account: Account): Promise<Mails> {
     logger: false,
   });
   await client.connect();
+  for (const path of Object.values(WRITE_MAILBOXES)) await client.mailboxCreate(path);
   const to = account.address;
   const mails = {
     warmup: mailWithAttachment(to, 'warmup', 'warmup.bin', randomBytes(1024)),
     ok: mailWithAttachment(to, 'ok', 'ok.bin', randomBytes(okBytes)),
     large: mailWithAttachment(to, 'large', 'large.bin', randomBytes(largeBytes)),
+    forward: mailWithAttachment(to, 'forward', 'forward.bin', randomBytes(forwardBytes)),
   };
   for (const raw of Object.values(mails)) await client.append('INBOX', raw);
   const mailbox = await client.mailboxOpen('INBOX');
@@ -131,7 +163,7 @@ async function seedMails(account: Account): Promise<Mails> {
     if (found === undefined) throw new Error(`mail "${subject}" not found after append`);
     return found;
   };
-  return { warmup: id('warmup'), ok: id('ok'), large: id('large') };
+  return { warmup: id('warmup'), ok: id('ok'), large: id('large'), forward: id('forward') };
 }
 
 /** The measured server process and its IPC replies. */
@@ -240,6 +272,38 @@ async function download(
   return decoded === expectedBytes ? 'ok' : `${String(decoded)} bytes`;
 }
 
+const sentSchema = z.object({ warnings: z.array(z.string()) });
+
+/** One send or forward call; returns 'ok', 'warning' (sent, with warnings) or the error code. */
+async function outgoing(client: Client, name: string, args: object): Promise<string> {
+  const result = toolResultSchema.parse(
+    await client.callTool({ name, arguments: { ...args } }, { timeout: 120_000 }),
+  );
+  const first = result.content[0];
+  if (first?.type !== 'text') return 'no text';
+  if (result.isError === true) return first.text.split(':')[0] ?? '';
+  return sentSchema.parse(JSON.parse(first.text)).warnings.length === 0 ? 'ok' : 'warning';
+}
+
+/** A send from `account` with one attachment, `content` in base64. */
+function sendFrom(client: Client, account: Account, content: string): Promise<string> {
+  return outgoing(client, 'send', {
+    account: account.id,
+    to: [RECIPIENT],
+    subject: 'measured send',
+    body: 'See the attachment.',
+    attachments: [{ content, filename: 'send.bin' }],
+  });
+}
+
+function forward(client: Client, messageId: string): Promise<string> {
+  return outgoing(client, 'forward', { messageId, to: [RECIPIENT], forwardText: 'FYI' });
+}
+
+/** The send scenarios' attachment in base64, built once (about 13.3 MiB of text). */
+const sendContent = randomBytes(SEND_ATTACHMENT_BYTES).toString('base64');
+const warmupContent = randomBytes(1024).toString('base64');
+
 interface Row {
   scenario: string;
   outcome: string;
@@ -269,6 +333,16 @@ async function measure(gm: GreenMail, all: AccountMails, scenario: Scenario): Pr
     const ok = await warmUp(mails);
     const largeId = await attachmentIdOf(client, mails.large);
     const bobOk = scenario === 'two-accounts' ? await warmUp(all.bob) : ok;
+    // Warm-up of the write paths with a 1 KiB attachment, on each account the scenario uses.
+    const both = scenario.endsWith('-two-accounts');
+    const senders = both ? [gm.account, gm.bob] : [gm.account];
+    const forwarded = both ? [all.alice, all.bob] : [all.alice];
+    if (scenario.startsWith('send')) {
+      for (const sender of senders) await sendFrom(client, sender, warmupContent);
+    }
+    if (scenario.startsWith('forward')) {
+      for (const own of forwarded) await forward(client, own.warmup);
+    }
 
     const baseline = await server.ask('baseline');
     const started = performance.now();
@@ -287,6 +361,12 @@ async function measure(gm: GreenMail, all: AccountMails, scenario: Scenario): Pr
           return [await download(client, mails.large, largeId, largeBytes)];
         case 'two-accounts':
           return Promise.all([ok(), bobOk()]);
+        case 'send':
+        case 'send-two-accounts':
+          return Promise.all(senders.map((sender) => sendFrom(client, sender, sendContent)));
+        case 'forward':
+        case 'forward-two-accounts':
+          return Promise.all(forwarded.map((own) => forward(client, own.forward)));
       }
     };
     const outcomes = await Promise.race([run(), server.died]);
@@ -344,6 +424,7 @@ function printTable(rows: Row[]): void {
 
 process.stdout.write(
   `ok attachment ${mib(okBytes)} MiB, too-large one ${mib(largeBytes)} MiB, n=${String(n)}, ` +
+    `sent one ${mib(SEND_ATTACHMENT_BYTES)} MiB, forwarded one ${mib(forwardBytes)} MiB, ` +
     `server --max-old-space-size=${String(heapMib)}, ${process.platform} node ${process.version}\n`,
 );
 const gm = await startGreenMail();

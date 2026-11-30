@@ -1,12 +1,12 @@
 import * as z from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { searchAccounts } from '../aggregate/search.js';
-import { Gate } from '../gate.js';
 import { decodeCursor, decodeMessageId, decodeThreadId, encodeCursor } from '../ids.js';
 import type { Logger, LogTarget } from '../log.js';
 import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../mail/imap-provider.js';
 import type { MailProvider, MessageSummary } from '../mail/types.js';
 import type { MailWriter } from '../mail/write-types.js';
+import { runHeavy, runHeavyIf } from './heavy.js';
 import { jsonResult, toolRunner, ToolFailure, UNTRUSTED_NOTE } from './result.js';
 import {
   accountIdSchema,
@@ -24,14 +24,6 @@ export interface ToolDeps {
 }
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: true } as const;
-
-/**
- * One attachment download at a time in the whole process, across accounts and sessions (D50):
- * one costs about ten times the file in memory, and two on different accounts' connections stack.
- * Module-level because buildMcpServer runs per request; the slot covers the download and the
- * base64 copy, not the SDK's serialization of the result after it.
- */
-const attachmentGate = new Gate(1);
 
 /**
  * get_message, get_thread and get_draft list attachments with the server's size
@@ -163,10 +155,13 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
       inputSchema: z.object({ messageId: z.string(), format: formatSchema }),
       annotations: READ_ONLY,
     },
-    (args) =>
+    (args, ctx) =>
       run('get_message', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
-        return jsonResult(await providerOf(ref.account).getMessage(ref, args.format));
+        const provider = providerOf(ref.account);
+        return runHeavyIf(args.format === 'raw', ctx.mcpReq.signal, async () =>
+          jsonResult(await provider.getMessage(ref, args.format)),
+        );
       }),
   );
 
@@ -178,10 +173,16 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
       inputSchema: z.object({ threadId: z.string(), format: formatSchema }),
       annotations: READ_ONLY,
     },
-    (args) =>
+    (args, ctx) =>
       run('get_thread', threadTarget(args.threadId), async () => {
         const ref = decodeThreadId(args.threadId);
-        return jsonResult(await providerOf(ref.account).getThread(ref, args.format));
+        const provider = providerOf(ref.account);
+        // Up to THREAD_MESSAGE_LIMIT bodies of BODY_TEXT_LIMIT_BYTES each. metadata fetches no body,
+        // and getThread refuses raw before any download.
+        const bodies = args.format === 'plain' || args.format === 'html';
+        return runHeavyIf(bodies, ctx.mcpReq.signal, async () =>
+          jsonResult(await provider.getThread(ref, args.format)),
+        );
       }),
   );
 
@@ -193,11 +194,13 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
       inputSchema: z.object({ messageId: z.string(), attachmentId: z.string() }),
       annotations: READ_ONLY,
     },
-    (args) =>
+    (args, ctx) =>
       run('download_attachment', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
-        return attachmentGate.run(async () => {
-          const file = await providerOf(ref.account).downloadAttachment(ref, args.attachmentId);
+        const provider = providerOf(ref.account);
+        // The slot covers the download and the base64 copy below.
+        return runHeavy(ctx.mcpReq.signal, async () => {
+          const file = await provider.downloadAttachment(ref, args.attachmentId);
           return {
             content: [
               {
@@ -280,10 +283,14 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
       inputSchema: z.object({ draftId: z.string(), format: formatSchema }),
       annotations: READ_ONLY,
     },
-    (args) =>
+    (args, ctx) =>
       run('get_draft', messageTarget(args.draftId), async () => {
         const ref = decodeMessageId(args.draftId);
-        return jsonResult(await providerOf(ref.account).getMessage(ref, args.format));
+        const provider = providerOf(ref.account);
+        // The same getMessage as get_message, so raw takes the slot here too.
+        return runHeavyIf(args.format === 'raw', ctx.mcpReq.signal, async () =>
+          jsonResult(await provider.getMessage(ref, args.format)),
+        );
       }),
   );
 }

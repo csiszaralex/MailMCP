@@ -1,6 +1,8 @@
 import { ImapFlow } from 'imapflow';
-import type { Account } from '../../src/config/types.js';
+import { createTransport } from 'nodemailer';
+import type { Account, MailboxOverrides } from '../../src/config/types.js';
 import type { ImapClientFactory } from '../../src/imap/client.js';
+import type { SmtpSend } from '../../src/smtp/sender.js';
 
 /**
  * The client side of the GreenMail test server, without testcontainers: the attachment memory
@@ -9,6 +11,19 @@ import type { ImapClientFactory } from '../../src/imap/client.js';
 
 /** Every GreenMail user startGreenMail creates has this password. */
 export const GREENMAIL_PASSWORD = 'secret';
+
+/**
+ * Mailbox overrides for writer tests. GreenMail sends no SPECIAL-USE flags, so the overrides keep
+ * the tests independent of imapflow guessing special use from folder names. seed() and the memory
+ * measurement (seedMails in scripts/measure-attachment-memory.ts) create them.
+ */
+export const WRITE_MAILBOXES = {
+  drafts: 'Drafts',
+  sent: 'Sent',
+  trash: 'Trash',
+  junk: 'Junk',
+  archive: 'Archive',
+} satisfies MailboxOverrides;
 
 function testAccount(
   id: string,
@@ -59,3 +74,23 @@ export function connectAs(password: string): ImapClientFactory {
     return client;
   };
 }
+
+/** Plaintext SMTP with the sending account's password: only tests may send without TLS. */
+export const plainSmtpSend: SmtpSend = async (acc, raw, envelope) => {
+  const transport = createTransport({
+    host: acc.smtp.host,
+    port: acc.smtp.port,
+    secure: false,
+    ignoreTLS: true,
+    auth: { user: acc.username, pass: GREENMAIL_PASSWORD },
+  });
+  try {
+    const info = await transport.sendMail({
+      envelope: { from: envelope.from, to: envelope.to },
+      raw,
+    });
+    return { rejected: info.rejected };
+  } finally {
+    transport.close();
+  }
+};
