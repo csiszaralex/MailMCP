@@ -11,6 +11,7 @@ import {
   prefixSubject,
   quoteReply,
   withSignature,
+  withoutBcc,
   type MimeSpec,
   type QuotedOriginal,
 } from '../../src/mail/compose.js';
@@ -91,6 +92,40 @@ describe('buildMime', () => {
     expect(sent.bcc).toBeUndefined();
     const copy = await simpleParser(await buildMime(spec({ bcc: [eve] }), { keepBcc: true }));
     expect(textOf(copy.bcc)).toContain('eve@example.org');
+  });
+
+  it('removes exactly the Bcc field keepBcc would leave out, folded lines included', async () => {
+    // Enough recipients, one with an encoded name, to fold the field over several lines.
+    const many = Array.from({ length: 6 }, (_, i) => ({
+      name: i === 0 ? 'Éva Kovács' : '',
+      address: `recipient-${String(i)}@example.org`,
+    }));
+    const message = spec({ cc: [alice], bcc: many });
+    const copy = await buildMime(message, { keepBcc: true });
+    expect(copy.toString()).toMatch(/^Bcc: .*\r\n[ \t]/m);
+    expect(withoutBcc(copy).equals(await buildMime(message, { keepBcc: false }))).toBe(true);
+  });
+
+  it('keeps the parts of a multipart message byte for byte', async () => {
+    const message = spec({
+      bcc: [eve],
+      attachments: decodeAttachments([
+        { content: b64('pdf'), filename: 'a.pdf', mimeType: 'application/pdf', inline: false },
+      ]),
+    });
+    // Each build draws a new random boundary, so the two are compared with it replaced.
+    const boundaryFree = (raw: Buffer): string =>
+      raw.toString().replaceAll(/--_NmP-[0-9a-f]+/g, 'B');
+    const copy = await buildMime(message, { keepBcc: true });
+    expect(boundaryFree(withoutBcc(copy))).toBe(
+      boundaryFree(await buildMime(message, { keepBcc: false })),
+    );
+    expect(withoutBcc(copy).toString()).not.toMatch(/^Bcc:/im);
+  });
+
+  it('returns a message without Bcc as it is', async () => {
+    const raw = await buildMime(spec(), { keepBcc: true });
+    expect(withoutBcc(raw)).toBe(raw);
   });
 
   it('encodes accented subjects and file names', async () => {

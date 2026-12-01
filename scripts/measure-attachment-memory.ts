@@ -33,14 +33,15 @@ import {
  *
  *   pnpm exec tsx scripts/measure-attachment-memory.ts [--ok-mib 11.5] [--large-mib 14] [--n 3]
  *     [--forward-mib 9.9] [--heap-mib 170] [--scenarios one,sequential,parallel,too-large,
- *     two-accounts,send,send-two-accounts,forward,forward-two-accounts]
+ *     two-accounts,send,send-two-accounts,forward,forward-two-accounts,update-draft]
  *
  * two-accounts downloads the ok attachment of alice and of bob at once: two accounts have two
  * ImapPool entries, so two IMAP connections; only the shared slot of memory-heavy calls
  * (runHeavy) keeps the downloads apart. send sends one mail from alice with a
- * SEND_ATTACHMENT_BYTES attachment; alice is not a Gmail account, so the writer builds the MIME
- * twice, for SMTP and for the Sent copy. forward forwards alice's mail with a --forward-mib
- * attachment. The -two-accounts variants run the same call on alice and on bob at once.
+ * SEND_ATTACHMENT_BYTES attachment; alice is not a Gmail account, so the writer also stores a Sent
+ * copy. forward forwards alice's mail with a --forward-mib attachment. The -two-accounts variants
+ * run the same call on alice and on bob at once. update-draft replaces the --forward-mib
+ * attachment of a draft seeded in alice's Drafts with a new SEND_ATTACHMENT_BYTES one.
  */
 
 const MIB = 1024 * 1024;
@@ -57,6 +58,7 @@ const SCENARIOS = [
   'send-two-accounts',
   'forward',
   'forward-two-accounts',
+  'update-draft',
 ] as const;
 type Scenario = (typeof SCENARIOS)[number];
 /** 1 KiB under the outgoing limit, so the send is accepted. */
@@ -121,11 +123,35 @@ interface Mails {
   ok: string;
   large: string;
   forward: string;
+  /** In the Drafts mailbox: a 1 KiB draft for the warm-up and a --forward-mib one. */
+  warmupDraft: string;
+  draft: string;
+}
+
+/** The message ids of every message in `path`, by subject. */
+async function idsBySubject(
+  client: ImapFlow,
+  account: Account,
+  path: string,
+): Promise<Map<string, string>> {
+  const mailbox = await client.mailboxOpen(path);
+  const ids = new Map<string, string>();
+  for await (const msg of client.fetch('1:*', { uid: true, envelope: true })) {
+    const ref = {
+      account: account.id,
+      mailbox: path,
+      uidValidity: String(mailbox.uidValidity),
+      uid: msg.uid,
+    };
+    ids.set(msg.envelope?.subject ?? '', encodeMessageId(ref));
+  }
+  return ids;
 }
 
 /**
  * Creates the WRITE_MAILBOXES folders the server's writer uses (the Sent copy goes there),
- * appends the four test mails to the account's INBOX and returns their message ids.
+ * appends the four test mails to the account's INBOX and the two drafts to its Drafts, and
+ * returns their message ids.
  */
 async function seedMails(account: Account): Promise<Mails> {
   const client = new ImapFlow({
@@ -146,24 +172,31 @@ async function seedMails(account: Account): Promise<Mails> {
     forward: mailWithAttachment(to, 'forward', 'forward.bin', randomBytes(forwardBytes)),
   };
   for (const raw of Object.values(mails)) await client.append('INBOX', raw);
-  const mailbox = await client.mailboxOpen('INBOX');
-  const ids = new Map<string, string>();
-  for await (const msg of client.fetch('1:*', { uid: true, envelope: true })) {
-    const ref = {
-      account: account.id,
-      mailbox: 'INBOX',
-      uidValidity: String(mailbox.uidValidity),
-      uid: msg.uid,
-    };
-    ids.set(msg.envelope?.subject ?? '', encodeMessageId(ref));
+  const drafts = {
+    warmupDraft: mailWithAttachment(to, 'warmupDraft', 'warmup-draft.bin', randomBytes(1024)),
+    draft: mailWithAttachment(to, 'draft', 'draft.bin', randomBytes(forwardBytes)),
+  };
+  for (const raw of Object.values(drafts)) {
+    await client.append(WRITE_MAILBOXES.drafts, raw, ['\\Draft', '\\Seen']);
   }
+  const ids = new Map([
+    ...(await idsBySubject(client, account, 'INBOX')),
+    ...(await idsBySubject(client, account, WRITE_MAILBOXES.drafts)),
+  ]);
   await client.logout();
   const id = (subject: keyof Mails): string => {
     const found = ids.get(subject);
     if (found === undefined) throw new Error(`mail "${subject}" not found after append`);
     return found;
   };
-  return { warmup: id('warmup'), ok: id('ok'), large: id('large'), forward: id('forward') };
+  return {
+    warmup: id('warmup'),
+    ok: id('ok'),
+    large: id('large'),
+    forward: id('forward'),
+    warmupDraft: id('warmupDraft'),
+    draft: id('draft'),
+  };
 }
 
 /** The measured server process and its IPC replies. */
@@ -300,6 +333,15 @@ function forward(client: Client, messageId: string): Promise<string> {
   return outgoing(client, 'forward', { messageId, to: [RECIPIENT], forwardText: 'FYI' });
 }
 
+/** An update_draft that replaces the draft's attachments with one, `content` in base64. */
+function updateDraft(client: Client, draftId: string, content: string): Promise<string> {
+  return outgoing(client, 'update_draft', {
+    draftId,
+    subject: 'measured update',
+    attachments: [{ content, filename: 'update.bin' }],
+  });
+}
+
 /** The send scenarios' attachment in base64, built once (about 13.3 MiB of text). */
 const sendContent = randomBytes(SEND_ATTACHMENT_BYTES).toString('base64');
 const warmupContent = randomBytes(1024).toString('base64');
@@ -343,6 +385,7 @@ async function measure(gm: GreenMail, all: AccountMails, scenario: Scenario): Pr
     if (scenario.startsWith('forward')) {
       for (const own of forwarded) await forward(client, own.warmup);
     }
+    if (scenario === 'update-draft') await updateDraft(client, mails.warmupDraft, warmupContent);
 
     const baseline = await server.ask('baseline');
     const started = performance.now();
@@ -367,6 +410,8 @@ async function measure(gm: GreenMail, all: AccountMails, scenario: Scenario): Pr
         case 'forward':
         case 'forward-two-accounts':
           return Promise.all(forwarded.map((own) => forward(client, own.forward)));
+        case 'update-draft':
+          return [await updateDraft(client, mails.draft, sendContent)];
       }
     };
     const outcomes = await Promise.race([run(), server.died]);
@@ -424,7 +469,7 @@ function printTable(rows: Row[]): void {
 
 process.stdout.write(
   `ok attachment ${mib(okBytes)} MiB, too-large one ${mib(largeBytes)} MiB, n=${String(n)}, ` +
-    `sent one ${mib(SEND_ATTACHMENT_BYTES)} MiB, forwarded one ${mib(forwardBytes)} MiB, ` +
+    `sent one ${mib(SEND_ATTACHMENT_BYTES)} MiB, forwarded and draft one ${mib(forwardBytes)} MiB, ` +
     `server --max-old-space-size=${String(heapMib)}, ${process.platform} node ${process.version}\n`,
 );
 const gm = await startGreenMail();

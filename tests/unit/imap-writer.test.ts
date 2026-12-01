@@ -1,3 +1,4 @@
+import { simpleParser } from 'mailparser';
 import { describe, expect, it } from 'vitest';
 import type {
   AppendResponseObject,
@@ -20,6 +21,7 @@ import {
   SENT_COPY_FAILED_WARNING,
   SENT_DRAFT_KEPT_WARNING,
 } from '../../src/mail/imap-writer.js';
+import { withoutBcc } from '../../src/mail/compose.js';
 import { STORED_MESSAGE_LIMIT_BYTES } from '../../src/mail/stored.js';
 import type { MailProvider } from '../../src/mail/types.js';
 import type { SmtpSend } from '../../src/smtp/sender.js';
@@ -81,6 +83,21 @@ const STORED_WITH_FILES = Buffer.from(
   ].join('\r\n'),
 );
 
+/** STORED_WITH_FILES with a Bcc recipient. */
+const STORED_WITH_BCC = Buffer.from(
+  STORED_WITH_FILES.toString().replace(
+    'To: bob@example.org\r\n',
+    'To: bob@example.org\r\nBcc: dave@example.org\r\n',
+  ),
+);
+
+const NEW_FILE = {
+  content: Buffer.from('%PDF-1.4 new').toString('base64'),
+  filename: 'new.pdf',
+  mimeType: 'application/pdf',
+  inline: false,
+};
+
 const REF = { account: 'work', mailbox: 'Drafts', uidValidity: '9', uid: 4 };
 const PATCH: DraftPatch = { subject: 'New', attachments: [] };
 
@@ -100,6 +117,8 @@ interface Fake {
   /** Names of the client methods called, in order. */
   calls: string[];
   fetchQueries: FetchQueryObject[];
+  /** The message of every append call. */
+  appended: Buffer[];
   /** The options of every messageMove call. */
   moveOptions: (MessageRangeOptions | undefined)[];
   /** Every messageDelete call with the mailbox lock held at that moment. */
@@ -118,6 +137,7 @@ interface HeldLock {
 function fakeWith(options: FakeOptions): Fake {
   const calls: string[] = [];
   const fetchQueries: FetchQueryObject[] = [];
+  const appended: Buffer[] = [];
   const deletes: Fake['deletes'] = [];
   const moveOptions: Fake['moveOptions'] = [];
   let held: HeldLock | undefined;
@@ -149,8 +169,9 @@ function fakeWith(options: FakeOptions): Fake {
       };
       return Promise.resolve(msg);
     },
-    append: (path: string) => {
+    append: (path: string, content: string | Buffer) => {
       calls.push('append');
+      appended.push(Buffer.from(content));
       const res: AppendResponseObject = { destination: path, uid: 5, uidValidity: 9n };
       return Promise.resolve(options.appendResult ?? res);
     },
@@ -187,16 +208,20 @@ function fakeWith(options: FakeOptions): Fake {
     on: () => undefined,
     logout: () => Promise.resolve(),
   } as Partial<ImapClient> as ImapClient;
-  return { client, calls, fetchQueries, deletes, moveOptions };
+  return { client, calls, fetchQueries, appended, deletes, moveOptions };
 }
 
 const UNUSED_READER = {} as MailProvider;
 
 const DELIVERED = { rejected: [] };
 
-function writer(fake: Fake, smtp: SmtpSend = () => Promise.resolve(DELIVERED)): ImapMailWriter {
+function writer(
+  fake: Fake,
+  smtp: SmtpSend = () => Promise.resolve(DELIVERED),
+  account: Account = ACCOUNT,
+): ImapMailWriter {
   return new ImapMailWriter(
-    ACCOUNT,
+    account,
     new ImapPool(() => Promise.resolve(fake.client)),
     UNUSED_READER,
     smtp,
@@ -224,6 +249,33 @@ function countingSmtp(): { send: SmtpSend; calls: () => number } {
     },
     calls: () => count,
   };
+}
+
+/** An SmtpSend that records every message it was given. */
+function recordingSmtp(): { send: SmtpSend; sent: Buffer[] } {
+  const sent: Buffer[] = [];
+  return {
+    send: (_account, raw) => {
+      sent.push(raw);
+      return Promise.resolve(DELIVERED);
+    },
+    sent,
+  };
+}
+
+/**
+ * SMTP got the Sent copy minus its Bcc field. Two builds would differ in their random multipart
+ * boundaries, so on a message with an attachment this also shows the message was built once.
+ */
+function expectOneBuild(sent: Buffer[], appended: Buffer[]): void {
+  expect(sent).toHaveLength(1);
+  const [delivered] = sent;
+  const copy = appended.at(-1);
+  if (delivered === undefined || copy === undefined) throw new Error('no message');
+  expect(copy.toString()).toMatch(/^Bcc: dave@example\.org\r$/m);
+  expect(delivered.toString()).not.toMatch(/^Bcc:/im);
+  expect(delivered.toString()).toMatch(/boundary=/);
+  expect(withoutBcc(copy).equals(delivered)).toBe(true);
 }
 
 /** The draft REF (uid 4) removed by UID EXPUNGE under a write lock on Drafts (D17). */
@@ -455,6 +507,30 @@ describe('ImapMailWriter.send', () => {
     expect(out.sentCopyId).not.toBeNull();
   });
 
+  it('builds the message once: SMTP gets the Sent copy without its Bcc field', async () => {
+    const fake = fakeWith({ capabilities: ['UIDPLUS', 'MOVE'] });
+    const smtp = recordingSmtp();
+    await writer(fake, smtp.send).send({
+      ...MESSAGE,
+      bcc: ['dave@example.org'],
+      attachments: [NEW_FILE],
+    });
+    expectOneBuild(smtp.sent, fake.appended);
+  });
+
+  it('sends without Bcc and stores no copy on Gmail', async () => {
+    const fake = fakeWith({ capabilities: ['UIDPLUS', 'MOVE'] });
+    const smtp = recordingSmtp();
+    const out = await writer(fake, smtp.send, { ...ACCOUNT, provider: 'gmail' }).send({
+      ...MESSAGE,
+      bcc: ['dave@example.org'],
+    });
+    expect(out.sentCopyId).toBeNull();
+    expect(fake.appended).toEqual([]);
+    expect(smtp.sent).toHaveLength(1);
+    expect(smtp.sent[0]?.toString()).not.toMatch(/^Bcc:/im);
+  });
+
   it('reports a failed sent copy as a warning', async () => {
     const fake = fakeWith({ capabilities: ['UIDPLUS', 'MOVE'], appendResult: false });
     const out = await writer(fake).send(MESSAGE);
@@ -486,6 +562,15 @@ describe('ImapMailWriter.sendDraft', () => {
     expect(order).toEqual(['smtp']);
     expect(fake.calls.filter((c) => CHANGES.includes(c))).toEqual(['append', 'messageDelete']);
     expect(fake.deletes).toEqual(DRAFT_REMOVAL);
+  });
+
+  it('sends the draft built once, its Bcc in the Sent copy only', async () => {
+    const fake = fakeWith({ capabilities: ['UIDPLUS', 'MOVE'], source: STORED_WITH_BCC });
+    const smtp = recordingSmtp();
+    await writer(fake, smtp.send).sendDraft(REF);
+    expectOneBuild(smtp.sent, fake.appended);
+    const delivered = await simpleParser(smtp.sent[0] ?? Buffer.alloc(0));
+    expect(delivered.attachments.map((a) => a.filename)).toEqual(['offer.pdf', 'terms.txt']);
   });
 
   // An error here would make the caller send the mail again.
