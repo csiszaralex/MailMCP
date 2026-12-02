@@ -34,6 +34,7 @@ import {
 import type {
   AttachmentContent,
   BodyFormat,
+  GmailMessageHit,
   LabelInfo,
   MailProvider,
   MessageDetail,
@@ -113,6 +114,35 @@ export class ImapMailProvider implements MailProvider {
         return {
           messages: await this.#details(client, path, uidValidity, newest, format),
           olderOmitted: all.length - newest.length,
+        };
+      });
+    });
+  }
+
+  async findGmailMessage(gmailMessageId: string): Promise<GmailMessageHit | null> {
+    if (!this.#gmail) throw new Error(`Account "${this.account.id}" is not a Gmail account.`);
+    return this.pool.use(this.account, async (client) => {
+      const path = await resolveMailbox(
+        client,
+        { kind: 'special', use: '\\All' },
+        this.account.mailboxes,
+      );
+      return withMailbox(client, path, { access: 'read', from: 'id' }, async (uidValidity) => {
+        // imapflow sends emailId as X-GM-MSGID on a server without OBJECTID.
+        const [uid] = sortedUids(
+          await client.search({ emailId: gmailMessageId }, { uid: true }),
+          'asc',
+        );
+        if (uid === undefined) return null;
+        const msg = await client.fetchOne(
+          String(uid),
+          { uid: true, threadId: true },
+          { uid: true },
+        );
+        if (msg === false || msg.threadId === undefined) return null;
+        return {
+          ref: { account: this.account.id, mailbox: path, uidValidity, uid },
+          gmailThreadId: msg.threadId,
         };
       });
     });

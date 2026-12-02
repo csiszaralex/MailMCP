@@ -74,11 +74,20 @@ export interface AttachmentContent {
   data: Buffer;
 }
 
+/** A message found by its Gmail message id (D51). */
+export interface GmailMessageHit {
+  ref: MessageRef;
+  /** Its X-GM-THRID. */
+  gmailThreadId: string;
+}
+
 export interface MailProvider {
   readonly account: Account;
   search(query: string, offset: number, limit: number): Promise<SearchPage>;
   getMessage(ref: MessageRef, format: BodyFormat): Promise<MessageDetail>;
   getThread(ref: ThreadRef, format: BodyFormat): Promise<ThreadPage>;
+  /** Gmail accounts only: the message with this X-GM-MSGID in All Mail, or null. */
+  findGmailMessage(gmailMessageId: string): Promise<GmailMessageHit | null>;
   downloadAttachment(ref: MessageRef, attachmentId: string): Promise<AttachmentContent>;
   listLabels(): Promise<LabelInfo[]>;
   listDrafts(offset: number, limit: number): Promise<SearchPage>;

@@ -8,7 +8,11 @@ import type { MailProvider, MessageDetail, MessageSummary } from '../../src/mail
 import { encodeMessageId, encodeThreadId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
 import { MailError } from '../../src/errors.js';
-import { ATTACHMENT_SIZE_NOTE, PAGE_SIZE_LIMIT } from '../../src/tools/read-tools.js';
+import {
+  ATTACHMENT_SIZE_NOTE,
+  GMAIL_LINK_NOTE,
+  PAGE_SIZE_LIMIT,
+} from '../../src/tools/read-tools.js';
 import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../../src/mail/imap-provider.js';
 import { SERVER_INFO } from '../../src/server.js';
 import { parseJsonText } from '../../src/boundary.js';
@@ -54,6 +58,7 @@ function fakeProvider(acc: Account): MailProvider {
     search: () => Promise.resolve({ total: 1, messages: [summary(acc.id)] }),
     getMessage: () => Promise.resolve(detail),
     getThread: () => Promise.resolve({ messages: [detail], olderOmitted: 0 }),
+    findGmailMessage: () => Promise.resolve(null),
     downloadAttachment: () =>
       Promise.resolve({ filename: 'a.pdf', mimeType: 'application/pdf', data: Buffer.from('pdf') }),
     listLabels: () => Promise.resolve([{ name: 'INBOX', specialUse: null }]),
@@ -576,5 +581,79 @@ describe('memory-heavy calls (D50)', () => {
     });
     expect(next.isError).toBeFalsy();
     expect(providerCalls).toEqual(['b getThread plain']);
+  });
+});
+
+describe('Gmail web links (D51)', () => {
+  const GMAIL = { ...account('g'), provider: 'gmail' } as Account;
+  const THREAD = '1790000000000000001';
+  const LINK = `https://mail.google.com/mail/u/0/#inbox/${BigInt(THREAD).toString(16)}`;
+
+  /** A client whose endpoint has the IMAP account a and the Gmail account g. */
+  async function linkClient(asked: string[]): Promise<Client> {
+    const toolDeps: ToolDeps = {
+      ...deps,
+      providerFor: (id) => {
+        const fake = fakeProvider(id === 'g' ? GMAIL : account(id));
+        return {
+          ...fake,
+          getThread: (ref, format) => {
+            asked.push(`${id} ${JSON.stringify(ref)}`);
+            return fake.getThread(ref, format);
+          },
+        };
+      },
+    };
+    const server = buildMcpServer(
+      { accounts: [account('a'), GMAIL], scopedAccountId: undefined },
+      toolDeps,
+    );
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(clientTransport);
+    clients.push(client);
+    return client;
+  }
+
+  it('says in the id parameters that a Gmail link works', async () => {
+    const tools = (await (await connect()).listTools()).tools;
+    const properties = (name: string) => tools.find((t) => t.name === name)?.inputSchema.properties;
+    const mentionsLinks = { description: expect.stringContaining(GMAIL_LINK_NOTE) as string };
+    expect(properties('get_thread')).toMatchObject({ threadId: mentionsLinks });
+    expect(properties('get_message')).toMatchObject({ messageId: mentionsLinks });
+  });
+
+  it('get_thread looks a link up in the Gmail accounts only', async () => {
+    const asked: string[] = [];
+    const result = await (
+      await linkClient(asked)
+    ).callTool({
+      name: 'get_thread',
+      arguments: { threadId: LINK },
+    });
+    expect(result.isError).toBeFalsy();
+    expect(asked).toEqual([
+      `g ${JSON.stringify({ kind: 'gmail', account: 'g', gmailThreadId: THREAD })}`,
+    ]);
+    expect(logs[0]).toMatchObject({ tool: 'get_thread', outcome: 'ok', account: null, id: null });
+  });
+
+  it('get_message sends a conversation link to get_thread', async () => {
+    const asked: string[] = [];
+    const result = await (
+      await linkClient(asked)
+    ).callTool({
+      name: 'get_message',
+      arguments: { messageId: LINK },
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('use get_thread');
+    expect(logs[0]).toMatchObject({
+      tool: 'get_message',
+      outcome: 'error',
+      code: 'invalid_argument',
+    });
+    expect(asked).toEqual([]);
   });
 });

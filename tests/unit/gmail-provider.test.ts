@@ -55,6 +55,8 @@ function fakeGmail(messages: FetchMessageObject[]) {
       return Promise.resolve(messages.map((m) => m.uid));
     },
     fetchAll: () => Promise.resolve(messages),
+    fetchOne: (uid: string) =>
+      Promise.resolve(messages.find((m) => String(m.uid) === uid) ?? false),
     on: () => undefined,
     logout: () => Promise.resolve(),
   } as Partial<ImapClient> as ImapClient;
@@ -137,6 +139,40 @@ describe('ImapMailProvider on Gmail', () => {
     expect(fake.searches).toEqual([
       { mailbox: ALL_MAIL, query: { threadId: '1790000000000000001' } },
     ]);
+  });
+
+  it('finds a message by X-GM-MSGID in All Mail, with its thread', async () => {
+    const fake = fakeGmail([message]);
+    const provider = new ImapMailProvider(
+      ACCOUNT,
+      new ImapPool(() => Promise.resolve(fake.client)),
+    );
+    expect(await provider.findGmailMessage('1790000000000000002')).toEqual({
+      ref: { account: 'personal', mailbox: ALL_MAIL, uidValidity: '5', uid: 77 },
+      gmailThreadId: '1790000000000000001',
+    });
+    expect(fake.searches).toEqual([
+      { mailbox: ALL_MAIL, query: { emailId: '1790000000000000002' } },
+    ]);
+    expect(fake.locks).toEqual([{ path: ALL_MAIL, options: { readOnly: true } }]);
+  });
+
+  it('answers null for a message id it does not have', async () => {
+    const provider = new ImapMailProvider(
+      ACCOUNT,
+      new ImapPool(() => Promise.resolve(fakeGmail([]).client)),
+    );
+    expect(await provider.findGmailMessage('1790000000000000002')).toBeNull();
+  });
+
+  it('refuses a Gmail message lookup on another provider', async () => {
+    const provider = new ImapMailProvider(
+      { ...ACCOUNT, provider: 'imap' },
+      new ImapPool(() => Promise.resolve(fakeGmail([message]).client)),
+    );
+    await expect(provider.findGmailMessage('1790000000000000002')).rejects.toThrow(
+      'is not a Gmail account',
+    );
   });
 
   // The GreenMail test cannot catch a read-write SELECT: imapflow fetches with BODY.PEEK[],
