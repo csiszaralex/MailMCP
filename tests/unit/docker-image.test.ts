@@ -14,21 +14,23 @@ function fromImages(): { image: string; stage: string | undefined }[] {
 }
 
 describe('Dockerfile', () => {
-  it('names the node image once, on the version in .node-version, pinned by digest', () => {
-    const args = [...dockerfile.matchAll(/^ARG\s+NODE_IMAGE=(\S+)$/gm)].map((m) => m[1]);
-    expect(args).toHaveLength(1);
-    expect(args[0]).toMatch(
+  // A literal FROM line, not an ARG default: Dependabot updates only those.
+  it('names the node image once, in its first FROM, on the version in .node-version, pinned by digest', () => {
+    const [first] = fromImages();
+    expect(first?.image).toMatch(
       new RegExp(`^node:${nodeVersion.replaceAll('.', '\\.')}-alpine[0-9.]*@sha256:[0-9a-f]{64}$`),
     );
+    expect(first?.stage).toBeDefined();
     expect(dockerfile.match(/node:\d/g)).toHaveLength(1);
+    expect(dockerfile).not.toMatch(/^ARG\b/m);
   });
 
-  it('builds every stage on that image or on an earlier stage', () => {
-    const stages: string[] = [];
-    const froms = fromImages();
-    expect(froms.length).toBeGreaterThan(0);
-    for (const { image, stage } of froms) {
-      expect(image === '${NODE_IMAGE}' || stages.includes(image)).toBe(true);
+  it('builds every later stage on an earlier stage', () => {
+    const [first, ...rest] = fromImages();
+    const stages = [first?.stage];
+    expect(rest.length).toBeGreaterThan(0);
+    for (const { image, stage } of rest) {
+      expect(stages, image).toContain(image);
       if (stage !== undefined) stages.push(stage);
     }
   });
