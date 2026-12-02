@@ -56,10 +56,16 @@ describe('renderText', () => {
     expect(await renderText([PLAIN], 'plain')).toMatchObject({ truncated: false });
   });
 
-  it('cuts at the same character as a slice, even inside a surrogate pair', async () => {
+  it('cuts before a surrogate pair rather than inside it', async () => {
     const text = `${'a'.repeat(MAX_BODY_CHARS - 1)}\u{1F600}tail`;
     const cut = await renderText([part('text/plain', text)], 'plain');
-    expect(cut.body).toBe(text.slice(0, MAX_BODY_CHARS));
+    expect(cut).toEqual({ body: 'a'.repeat(MAX_BODY_CHARS - 1), truncated: true });
+  });
+
+  it('keeps a whole surrogate pair that ends at the limit', async () => {
+    const text = `${'a'.repeat(MAX_BODY_CHARS - 2)}\u{1F600}tail`;
+    const cut = await renderText([part('text/plain', text)], 'plain');
+    expect(cut.body).toBe(`${'a'.repeat(MAX_BODY_CHARS - 2)}\u{1F600}`);
   });
 
   it('flags a body whose part was cut at the download limit', async () => {

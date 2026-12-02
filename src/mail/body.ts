@@ -56,12 +56,16 @@ async function renderPart(part: TextPart, format: 'plain' | 'html'): Promise<str
 }
 
 /**
- * The first `length` characters as a string of their own. A plain slice may stay a V8 sliced
- * string that keeps the whole source alive, so get_thread would hold every message's full
- * rendered text until the answer is sent (measured: 50 slices of 2 MiB strings kept 100 MiB).
+ * The first `length` characters as a string of their own, one shorter when the cut would keep
+ * only the first half of a surrogate pair (a lone surrogate is not valid UTF-8 for the client).
+ * A plain slice may stay a V8 sliced string that keeps the whole source alive, so get_thread
+ * would hold every message's full rendered text until the answer is sent (measured: 50 slices
+ * of 2 MiB strings kept 100 MiB).
  */
 function detachedPrefix(text: string, length: number): string {
-  return Buffer.from(text.slice(0, length), 'utf16le').toString('utf16le');
+  const last = text.charCodeAt(length - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? length - 1 : length;
+  return Buffer.from(text.slice(0, end), 'utf16le').toString('utf16le');
 }
 
 export interface RenderedBody {
