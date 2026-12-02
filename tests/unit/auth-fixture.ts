@@ -41,7 +41,7 @@ export const ACCOUNTS = [
   { id: 'b', address: 'b@example.org', provider: 'imap', level: 'read' },
 ] as Account[];
 
-const deps: ToolDeps = {
+const readOnlyDeps: ToolDeps = {
   providerFor: (id) =>
     ({ account: ACCOUNTS.find((a) => a.id === id) }) as Partial<MailProvider> as MailProvider,
   writerFor: () => {
@@ -67,8 +67,13 @@ export interface TestApp {
 /**
  * The clock starts at the real time: the SDK's Bearer gate checks expiresAt against Date.now(),
  * so a token issued on a fixed clock far from today would look expired or never expire.
+ * accounts and deps default to ACCOUNTS without mail access; a caller with a real provider passes its own.
  */
-export function createTestApp(publicUrl: URL = PUBLIC_URL): TestApp {
+export function createTestApp(
+  publicUrl: URL = PUBLIC_URL,
+  accounts: readonly Account[] = ACCOUNTS,
+  deps: ToolDeps = readOnlyDeps,
+): TestApp {
   let current = Date.now();
   const clock = (): number => current;
   const log = (): void => undefined;
@@ -86,7 +91,7 @@ export function createTestApp(publicUrl: URL = PUBLIC_URL): TestApp {
   const tokens = new TokenService(store, clock, log);
   const resources = resourceUrls(
     publicUrl,
-    ACCOUNTS.map((a) => a.id),
+    accounts.map((a) => a.id),
   );
   const flow = new AuthorizationFlow({
     publicUrl,
@@ -100,7 +105,7 @@ export function createTestApp(publicUrl: URL = PUBLIC_URL): TestApp {
     clock,
     log,
   });
-  const app = createApp(ACCOUNTS, deps, {
+  const app = createApp(accounts, deps, {
     publicUrl,
     resources,
     oauth: { flow, tokens, behindProxy: false, remoteAddress: () => CLIENT_IP },

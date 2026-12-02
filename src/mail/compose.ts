@@ -102,6 +102,32 @@ export async function buildMime(spec: MimeSpec, options: { keepBcc: boolean }): 
   return node.build();
 }
 
+/**
+ * The Bcc header field of a buildMime message: nodemailer writes it as `Bcc: ` at a line start,
+ * its folded lines start with whitespace, and every line ends in CRLF.
+ */
+const BCC_FIELD = /^Bcc:[^\r\n]*\r\n(?:[ \t][^\r\n]*\r\n)*/m;
+
+/**
+ * A buildMime message built with keepBcc true, minus its Bcc header field: the same bytes
+ * buildMime gives with keepBcc false, so one build serves both the Sent copy and SMTP. Without a
+ * Bcc field this is `raw` itself; with one, a single copy of the other bytes, nothing rebuilt.
+ * `hasBcc` says whether the message names Bcc recipients: then a missing field throws instead of
+ * returning `raw`, because a format the regex misses would send the field to every recipient.
+ */
+export function withoutBcc(raw: Buffer, hasBcc: boolean): Buffer {
+  const headerEnd = raw.indexOf('\r\n\r\n');
+  // latin1 maps every byte to one character, so string positions are byte positions.
+  const header = raw.toString('latin1', 0, headerEnd === -1 ? raw.length : headerEnd + 2);
+  const field = BCC_FIELD.exec(header);
+  if (field === null) {
+    if (hasBcc)
+      throw new Error('The Bcc field of the built message was not found; nothing was sent.');
+    return raw;
+  }
+  return Buffer.concat([raw.subarray(0, field.index), raw.subarray(field.index + field[0].length)]);
+}
+
 export function newMessageId(account: Account): string {
   const domain = account.address.slice(account.address.lastIndexOf('@') + 1);
   return `<${randomUUID()}@${domain}>`;

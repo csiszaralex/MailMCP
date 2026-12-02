@@ -45,11 +45,6 @@ function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-/** The short client name `tokens list` shows: the host of the client_id URL (D36). */
-export function clientHost(clientId: string): string | null {
-  return URL.canParse(clientId) ? new URL(clientId).host : null;
-}
-
 /** Opaque tokens bound to a grant; the store keeps only their SHA-256 hashes (D27, D32, D33). */
 export class TokenService implements OAuthTokenVerifier {
   private readonly store: Store;

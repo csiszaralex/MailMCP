@@ -13,6 +13,7 @@ import type { MailWriter } from '../../src/mail/write-types.js';
 import { OUTGOING_ATTACHMENTS_LIMIT_BYTES } from '../../src/mail/compose.js';
 import { encodeMessageId, encodeThreadId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
+import { callWhileHeld } from './heavy-fixture.js';
 import { scopeHelpers } from '../../src/tools/scope.js';
 
 const WRITE_TOOLS = [
@@ -444,5 +445,42 @@ describe('write tool calls', () => {
     await call('trash', { threadId: refs });
     expect(logs[0]).toMatchObject({ tool: 'trash', account: 'b', id: null });
     expect(JSON.stringify(logs)).not.toContain('root@example.org');
+  });
+});
+
+describe('memory-heavy draft calls (D50)', () => {
+  const FILE = { content: Buffer.from('file').toString('base64'), filename: 'a.txt' };
+  const HEAVY: [string, Record<string, string | object>, string][] = [
+    ['create_draft', { account: 'b', to: ['bob@example.org'], attachments: [FILE] }, 'createDraft'],
+    ['update_draft', { draftId: idOf('b'), subject: 'New' }, 'updateDraft'],
+    ['update_draft', { draftId: idOf('b'), attachments: [] }, 'updateDraft'],
+  ];
+
+  it.each(HEAVY)('%s %j waits for the shared slot', async (name, args, method) => {
+    const { reachedWhileHeld, result } = await callWhileHeld(
+      () => call(name, args),
+      () => writerCalls.length > 0,
+    );
+    expect(reachedWhileHeld).toBe(false);
+    expect(result.isError).toBeFalsy();
+    expect(writerCalls.map((c) => c.method)).toEqual([method]);
+  });
+
+  const CHEAP: [string, Record<string, string | object>][] = [
+    ['create_draft', { account: 'b', to: ['bob@example.org'], body: 'Hi' }],
+    ['create_draft', { account: 'b', replyToMessageId: idOf('b', 3), body: 'Hi' }],
+    ['delete_draft', { draftId: idOf('b') }],
+    ['update_labels', { messageId: idOf('b'), add: ['STARRED'] }],
+    ['trash', { messageId: idOf('b') }],
+    ['manage_label', { account: 'b', action: 'create', name: 'Work' }],
+  ];
+
+  it.each(CHEAP)('%s %j does not wait behind a heavy call', async (name, args) => {
+    const { reachedWhileHeld, result } = await callWhileHeld(
+      () => call(name, args),
+      () => writerCalls.length > 0,
+    );
+    expect(reachedWhileHeld).toBe(true);
+    expect(result.isError).toBeFalsy();
   });
 });

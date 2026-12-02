@@ -57,7 +57,7 @@ const MIN_SALT_BYTES = 8;
 const MIN_HASH_BYTES = 4;
 /**
  * Upper bounds checked at start-up, so a mistyped hash cannot make the first login run out of
- * memory in the 256 MB container.
+ * memory in the container (mem_limit: the spec's Telepítés section).
  */
 const MAX_MEMORY_KIB = 65536;
 const MAX_PASSES = 10;

@@ -6,6 +6,7 @@ import type { Logger, LogTarget } from '../log.js';
 import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../mail/imap-provider.js';
 import type { MailProvider, MessageSummary } from '../mail/types.js';
 import type { MailWriter } from '../mail/write-types.js';
+import { runHeavy, runHeavyIf } from './heavy.js';
 import { jsonResult, toolRunner, ToolFailure, UNTRUSTED_NOTE } from './result.js';
 import {
   accountIdSchema,
@@ -23,6 +24,13 @@ export interface ToolDeps {
 }
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: true } as const;
+
+/**
+ * get_message, get_thread and get_draft list attachments with the server's size
+ * (AttachmentInfo.size), which a model would otherwise read as the file size.
+ */
+export const ATTACHMENT_SIZE_NOTE =
+  "An attachment's size is its encoded size on the server: a base64 file is about 3/4 of it.";
 /** Most messages per page of search and list_drafts (spec: at most 50 per page). */
 export const PAGE_SIZE_LIMIT = 50;
 const pageSizeSchema = z.int().min(1).max(PAGE_SIZE_LIMIT).default(20);
@@ -143,14 +151,17 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     'get_message',
     {
       title: 'Get a message',
-      description: `Returns one message with its attachment list. format: plain (default), html, metadata or raw. ${UNTRUSTED_NOTE}`,
+      description: `Returns one message with its attachment list. format: plain (default), html, metadata or raw. ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({ messageId: z.string(), format: formatSchema }),
       annotations: READ_ONLY,
     },
-    (args) =>
+    (args, ctx) =>
       run('get_message', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
-        return jsonResult(await providerOf(ref.account).getMessage(ref, args.format));
+        const provider = providerOf(ref.account);
+        return runHeavyIf(args.format === 'raw', ctx.mcpReq.signal, async () =>
+          jsonResult(await provider.getMessage(ref, args.format)),
+        );
       }),
   );
 
@@ -158,14 +169,20 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     'get_thread',
     {
       title: 'Get a conversation',
-      description: `Returns the messages of a conversation in chronological order: the newest ${String(THREAD_MESSAGE_LIMIT)} at most, with olderOmitted counting the older ones left out. format: plain (default), html or metadata; raw only through get_message. ${UNTRUSTED_NOTE}`,
+      description: `Returns the messages of a conversation in chronological order: the newest ${String(THREAD_MESSAGE_LIMIT)} at most, with olderOmitted counting the older ones left out. format: plain (default), html or metadata; raw only through get_message. ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({ threadId: z.string(), format: formatSchema }),
       annotations: READ_ONLY,
     },
-    (args) =>
+    (args, ctx) =>
       run('get_thread', threadTarget(args.threadId), async () => {
         const ref = decodeThreadId(args.threadId);
-        return jsonResult(await providerOf(ref.account).getThread(ref, args.format));
+        const provider = providerOf(ref.account);
+        // Up to THREAD_MESSAGE_LIMIT bodies of BODY_TEXT_LIMIT_BYTES each. metadata fetches no body,
+        // and getThread refuses raw before any download.
+        const bodies = args.format === 'plain' || args.format === 'html';
+        return runHeavyIf(bodies, ctx.mcpReq.signal, async () =>
+          jsonResult(await provider.getThread(ref, args.format)),
+        );
       }),
   );
 
@@ -173,27 +190,31 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     'download_attachment',
     {
       title: 'Download an attachment',
-      description: `Returns an attachment file (max ${String(ATTACHMENT_LIMIT_BYTES / (1024 * 1024))} MB). Take attachmentId from get_message. ${UNTRUSTED_NOTE}`,
+      description: `Returns an attachment file (max ${String(ATTACHMENT_LIMIT_BYTES / (1024 * 1024))} MB, the decoded file). Take attachmentId from get_message. ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({ messageId: z.string(), attachmentId: z.string() }),
       annotations: READ_ONLY,
     },
-    (args) =>
+    (args, ctx) =>
       run('download_attachment', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
-        const file = await providerOf(ref.account).downloadAttachment(ref, args.attachmentId);
-        return {
-          content: [
-            {
-              type: 'resource',
-              resource: {
-                uri: `mailmcp://attachment/${encodeURIComponent(args.messageId)}/${encodeURIComponent(args.attachmentId)}`,
-                mimeType: file.mimeType,
-                blob: file.data.toString('base64'),
+        const provider = providerOf(ref.account);
+        // The slot covers the download and the base64 copy below.
+        return runHeavy(ctx.mcpReq.signal, async () => {
+          const file = await provider.downloadAttachment(ref, args.attachmentId);
+          return {
+            content: [
+              {
+                type: 'resource',
+                resource: {
+                  uri: `mailmcp://attachment/${encodeURIComponent(args.messageId)}/${encodeURIComponent(args.attachmentId)}`,
+                  mimeType: file.mimeType,
+                  blob: file.data.toString('base64'),
+                },
               },
-            },
-            { type: 'text', text: `File name: ${file.filename}` },
-          ],
-        };
+              { type: 'text', text: `File name: ${file.filename}` },
+            ],
+          };
+        });
       }),
   );
 
@@ -258,14 +279,18 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     'get_draft',
     {
       title: 'Get a draft',
-      description: `Returns one draft (an id from list_drafts). ${UNTRUSTED_NOTE}`,
+      description: `Returns one draft (an id from list_drafts). ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({ draftId: z.string(), format: formatSchema }),
       annotations: READ_ONLY,
     },
-    (args) =>
+    (args, ctx) =>
       run('get_draft', messageTarget(args.draftId), async () => {
         const ref = decodeMessageId(args.draftId);
-        return jsonResult(await providerOf(ref.account).getMessage(ref, args.format));
+        const provider = providerOf(ref.account);
+        // The same getMessage as get_message, so raw takes the slot here too.
+        return runHeavyIf(args.format === 'raw', ctx.mcpReq.signal, async () =>
+          jsonResult(await provider.getMessage(ref, args.format)),
+        );
       }),
   );
 }

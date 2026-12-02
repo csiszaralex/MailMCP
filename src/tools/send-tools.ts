@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import type { McpServer } from '@modelcontextprotocol/server';
+import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 import { MailError } from '../errors.js';
 import { decodeMessageId } from '../ids.js';
 import { assertOwnAccount } from '../mail/ref-checks.js';
@@ -13,6 +13,7 @@ import {
   toOutgoing,
   type CompositionInput,
 } from './compose-schema.js';
+import { runHeavy, runHeavyIf } from './heavy.js';
 import type { ToolDeps } from './read-tools.js';
 import { jsonResult, toolRunner, UNTRUSTED_NOTE } from './result.js';
 import {
@@ -64,6 +65,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
   };
   const handleSend = (
     args: CompositionInput & { draftId?: string | undefined; account?: string | undefined },
+    ctx: ServerContext,
   ) =>
     run(
       'send',
@@ -91,7 +93,9 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
           }
           const ref = decodeMessageId(args.draftId);
           if (chosen !== undefined) assertOwnAccount(chosen, ref.account);
-          return jsonResult(await writerOf(ref.account).sendDraft(ref));
+          const writer = writerOf(ref.account);
+          // The stored draft is read back whole, attachments included, and rebuilt.
+          return runHeavy(ctx.mcpReq.signal, async () => jsonResult(await writer.sendDraft(ref)));
         }
         if (args.to.length + args.cc.length + args.bcc.length === 0) {
           throw new MailError(
@@ -103,7 +107,10 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
         if (accountId === undefined) {
           throw new MailError('invalid_argument', 'The account parameter is required.');
         }
-        return jsonResult(await writerOf(accountId).send(toComposition(args)));
+        const writer = writerOf(accountId);
+        return runHeavyIf(args.attachments.length > 0, ctx.mcpReq.signal, async () =>
+          jsonResult(await writer.send(toComposition(args))),
+        );
       },
     );
 
@@ -146,21 +153,24 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
       }),
       annotations: SEND,
     },
-    (args) =>
+    (args, ctx) =>
       run('reply', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
         const writer = writerOf(ref.account);
-        return jsonResult(
-          await writer.reply(ref, {
-            body: args.body,
-            htmlBody: args.htmlBody,
-            attachments: toOutgoing(args.attachments),
-            includeSignature: args.includeSignature,
-            replyAll: args.replyAll,
-            to: nonEmpty(args.to),
-            cc: nonEmpty(args.cc),
-            bcc: args.bcc,
-          }),
+        // Without attachments a reply holds only the original's text, each form in BODY_TEXT_LIMIT_BYTES.
+        return runHeavyIf(args.attachments.length > 0, ctx.mcpReq.signal, async () =>
+          jsonResult(
+            await writer.reply(ref, {
+              body: args.body,
+              htmlBody: args.htmlBody,
+              attachments: toOutgoing(args.attachments),
+              includeSignature: args.includeSignature,
+              replyAll: args.replyAll,
+              to: nonEmpty(args.to),
+              cc: nonEmpty(args.cc),
+              bcc: args.bcc,
+            }),
+          ),
         );
       }),
   );
@@ -185,20 +195,23 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
       }),
       annotations: SEND,
     },
-    (args) =>
+    (args, ctx) =>
       run('forward', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
         const writer = writerOf(ref.account);
-        return jsonResult(
-          await writer.forward(ref, {
-            to: args.to,
-            cc: args.cc,
-            bcc: args.bcc,
-            forwardText: args.forwardText,
-            htmlBody: args.htmlBody,
-            attachments: toOutgoing(args.attachments),
-            includeSignature: args.includeSignature,
-          }),
+        // Always: the original is read back whole, and its attachments go along.
+        return runHeavy(ctx.mcpReq.signal, async () =>
+          jsonResult(
+            await writer.forward(ref, {
+              to: args.to,
+              cc: args.cc,
+              bcc: args.bcc,
+              forwardText: args.forwardText,
+              htmlBody: args.htmlBody,
+              attachments: toOutgoing(args.attachments),
+              includeSignature: args.includeSignature,
+            }),
+          ),
         );
       }),
   );

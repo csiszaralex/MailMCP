@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client, InMemoryTransport, type CallToolResult } from '@modelcontextprotocol/client';
 import { buildMcpServer, type ToolDeps } from '../../src/server.js';
 import type { Account } from '../../src/config/types.js';
@@ -8,10 +8,12 @@ import type { MailProvider, MessageDetail, MessageSummary } from '../../src/mail
 import { encodeMessageId, encodeThreadId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
 import { MailError } from '../../src/errors.js';
-import { PAGE_SIZE_LIMIT } from '../../src/tools/read-tools.js';
+import { ATTACHMENT_SIZE_NOTE, PAGE_SIZE_LIMIT } from '../../src/tools/read-tools.js';
 import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../../src/mail/imap-provider.js';
 import { SERVER_INFO } from '../../src/server.js';
 import { parseJsonText } from '../../src/boundary.js';
+import { BUSY_MESSAGE, HEAVY_MAX_WAITING, HEAVY_WAIT_LIMIT_MS } from '../../src/tools/heavy.js';
+import { callWhileHeld, holdHeavySlot, settle } from './heavy-fixture.js';
 
 function account(id: string): Account {
   return { id, address: `${id}@example.org`, provider: 'imap', level: 'read' } as Account;
@@ -121,6 +123,9 @@ describe('tool list', () => {
       `max ${String(ATTACHMENT_LIMIT_BYTES / (1024 * 1024))} MB`,
     );
     expect(describe('get_thread')).toContain(`newest ${String(THREAD_MESSAGE_LIMIT)}`);
+    for (const name of ['get_message', 'get_thread', 'get_draft']) {
+      expect(describe(name), name).toContain(ATTACHMENT_SIZE_NOTE);
+    }
     for (const name of ['search', 'list_drafts']) {
       const schema = tools.find((t) => t.name === name)?.inputSchema;
       expect(schema?.properties?.pageSize, name).toMatchObject({ maximum: PAGE_SIZE_LIMIT });
@@ -331,5 +336,245 @@ describe('tool calls', () => {
       }),
       { type: 'text', text: 'File name: a.pdf' },
     ]);
+  });
+});
+
+describe('memory-heavy calls (D50)', () => {
+  const messageOf = (acc: string): string =>
+    encodeMessageId({ account: acc, mailbox: 'INBOX', uidValidity: '1', uid: 1 });
+  const threadOf = (acc: string): string =>
+    encodeThreadId({ kind: 'gmail', account: acc, gmailThreadId: '17900' });
+
+  /** Every provider call, as "<account> <method> [format]", recorded when it starts. */
+  const providerCalls: string[] = [];
+  const recordingDeps: ToolDeps = {
+    ...deps,
+    providerFor: (id) => {
+      const fake = fakeProvider(account(id));
+      return {
+        ...fake,
+        getMessage: (ref, format) => {
+          providerCalls.push(`${id} getMessage ${format}`);
+          return fake.getMessage(ref, format);
+        },
+        getThread: (ref, format) => {
+          providerCalls.push(`${id} getThread ${format}`);
+          return fake.getThread(ref, format);
+        },
+        downloadAttachment: (ref, attachmentId) => {
+          providerCalls.push(`${id} downloadAttachment`);
+          return fake.downloadAttachment(ref, attachmentId);
+        },
+      };
+    },
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    providerCalls.length = 0;
+  });
+
+  /** A client on its own server, as createMcpHandler builds one per HTTP request. */
+  async function freshClient(toolDeps: ToolDeps = recordingDeps): Promise<Client> {
+    const server = buildMcpServer({ accounts: ACCOUNTS, scopedAccountId: undefined }, toolDeps);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(clientTransport);
+    clients.push(client);
+    return client;
+  }
+
+  const HEAVY: [string, Record<string, string>, string][] = [
+    [
+      'download_attachment',
+      { messageId: messageOf('a'), attachmentId: '2' },
+      'a downloadAttachment',
+    ],
+    ['get_message', { messageId: messageOf('a'), format: 'raw' }, 'a getMessage raw'],
+    ['get_draft', { draftId: messageOf('b'), format: 'raw' }, 'b getMessage raw'],
+    ['get_thread', { threadId: threadOf('b') }, 'b getThread plain'],
+    ['get_thread', { threadId: threadOf('a'), format: 'html' }, 'a getThread html'],
+  ];
+
+  it.each(HEAVY)('%s %j waits for the shared slot', async (name, args, expected) => {
+    const { reachedWhileHeld, result } = await callWhileHeld(
+      async () => (await freshClient()).callTool({ name, arguments: args }),
+      () => providerCalls.length > 0,
+    );
+    expect(reachedWhileHeld).toBe(false);
+    expect(result.isError).toBeFalsy();
+    expect(providerCalls).toEqual([expected]);
+  });
+
+  const CHEAP: [string, Record<string, string>][] = [
+    ['get_message', { messageId: messageOf('a') }],
+    ['get_message', { messageId: messageOf('a'), format: 'html' }],
+    ['get_message', { messageId: messageOf('a'), format: 'metadata' }],
+    ['get_draft', { draftId: messageOf('a') }],
+    ['get_thread', { threadId: threadOf('a'), format: 'metadata' }],
+    ['get_thread', { threadId: threadOf('a'), format: 'raw' }],
+    ['search', { query: 'hello' }],
+    ['list_labels', { account: 'a' }],
+    ['list_drafts', { account: 'a' }],
+    ['list_accounts', {}],
+  ];
+
+  it.each(CHEAP)('%s %j does not wait behind a heavy call', async (name, args) => {
+    // Some of these reach no provider at all, so the probe is the answer itself.
+    let answered = false;
+    const { reachedWhileHeld, result } = await callWhileHeld(
+      async () => {
+        const answer = await (await freshClient()).callTool({ name, arguments: args });
+        answered = true;
+        return answer;
+      },
+      () => answered,
+    );
+    expect(reachedWhileHeld).toBe(true);
+    expect(result.isError).toBeFalsy();
+  });
+
+  it('runs heavy calls one at a time across accounts and server instances; one waits, the next is busy', async () => {
+    const log: string[] = [];
+    const finishers = new Map<string, () => void>();
+    const blocking = (step: string): Promise<void> => {
+      log.push(`start ${step}`);
+      return new Promise<void>((resolve) =>
+        finishers.set(step, () => {
+          log.push(`end ${step}`);
+          resolve();
+        }),
+      );
+    };
+    const slowDeps: ToolDeps = {
+      ...deps,
+      providerFor: (id) => {
+        const fake = fakeProvider(account(id));
+        return {
+          ...fake,
+          downloadAttachment: async (ref, attachmentId) => {
+            await blocking(`download ${id}`);
+            return fake.downloadAttachment(ref, attachmentId);
+          },
+          getThread: async (ref, format) => {
+            await blocking(`thread ${id}`);
+            return fake.getThread(ref, format);
+          },
+          getMessage: async (ref, format) => {
+            await blocking(`raw ${id}`);
+            return fake.getMessage(ref, format);
+          },
+        };
+      },
+    };
+    const waitFor = async (step: string): Promise<void> => {
+      while (!finishers.has(step)) await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    // Each call gets its own server, like the HTTP endpoint builds one per request.
+    const first = (await freshClient(slowDeps)).callTool({
+      name: 'download_attachment',
+      arguments: { messageId: messageOf('a'), attachmentId: '2' },
+    });
+    await waitFor('download a');
+    const second = (await freshClient(slowDeps)).callTool({
+      name: 'get_thread',
+      arguments: { threadId: threadOf('b') },
+    });
+    await settle();
+    // The queue holds HEAVY_MAX_WAITING calls; the next one is refused before it reaches the mail layer.
+    expect(HEAVY_MAX_WAITING).toBe(1);
+    const third = await (
+      await freshClient(slowDeps)
+    ).callTool({
+      name: 'get_message',
+      arguments: { messageId: messageOf('b'), format: 'raw' },
+    });
+    expect(third.isError).toBe(true);
+    expect(textOf(third)).toBe(`busy: ${BUSY_MESSAGE}`);
+    expect(log).toEqual(['start download a']);
+    finishers.get('download a')?.();
+    await waitFor('thread b');
+    await settle();
+    expect(log).toEqual(['start download a', 'end download a', 'start thread b']);
+    finishers.get('thread b')?.();
+    for (const result of await Promise.all([first, second])) {
+      expect(result.isError).toBeFalsy();
+    }
+  });
+
+  it('answers busy after the maximum wait and never runs the call', async () => {
+    // setImmediate stays real: the in-memory transport and settle() need it.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const release = await holdHeavySlot();
+    try {
+      const client = await freshClient();
+      const answer = client.callTool(
+        {
+          name: 'download_attachment',
+          arguments: { messageId: messageOf('a'), attachmentId: '2' },
+        },
+        // Longer than the gate's wait, so the client does not give up first.
+        { timeout: 2 * HEAVY_WAIT_LIMIT_MS },
+      );
+      await settle();
+      await vi.advanceTimersByTimeAsync(HEAVY_WAIT_LIMIT_MS - 1);
+      await settle();
+      expect(logs).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await answer;
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe(`busy: ${BUSY_MESSAGE}`);
+      expect(logs).toEqual([
+        expect.objectContaining({
+          tool: 'download_attachment',
+          account: 'a',
+          outcome: 'error',
+          code: 'busy',
+          error: null,
+        }),
+      ]);
+      expect(providerCalls).toEqual([]);
+    } finally {
+      await release();
+    }
+  });
+
+  it('takes a cancelled call out of the queue and logs it as cancelled', async () => {
+    const release = await holdHeavySlot();
+    try {
+      const client = await freshClient();
+      const controller = new AbortController();
+      const answer = client.callTool(
+        { name: 'get_thread', arguments: { threadId: threadOf('b') } },
+        { signal: controller.signal },
+      );
+      await settle();
+      controller.abort();
+      await expect(answer).rejects.toThrow();
+      await settle();
+      expect(logs).toEqual([
+        expect.objectContaining({
+          tool: 'get_thread',
+          outcome: 'error',
+          code: 'cancelled',
+          error: null,
+        }),
+      ]);
+    } finally {
+      await release();
+    }
+    // The cancelled call never ran, and the slot is free for the next one.
+    await settle();
+    expect(providerCalls).toEqual([]);
+    const next = await (
+      await freshClient()
+    ).callTool({
+      name: 'get_thread',
+      arguments: { threadId: threadOf('b') },
+    });
+    expect(next.isError).toBeFalsy();
+    expect(providerCalls).toEqual(['b getThread plain']);
   });
 });

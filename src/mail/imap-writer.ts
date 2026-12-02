@@ -20,7 +20,7 @@ import {
   gmailLabelChange,
   type FlagChange,
 } from './label-plan.js';
-import { buildMime, decodeAttachments, type MimeSpec } from './compose.js';
+import { buildMime, decodeAttachments, withoutBcc, type MimeSpec } from './compose.js';
 import { messageThreadId, referenceIds, threadIdFields } from './message-parts.js';
 import {
   accountSpec,
@@ -588,20 +588,23 @@ export class ImapMailWriter implements MailWriter {
    * Sends `spec` (D18): SMTP gets it without the Bcc header, the envelope names every recipient.
    * Only a successful send writes to IMAP: the Sent copy (not on Gmail, whose SMTP stores it) and
    * the removal of `removeDraft`. Either failing is a warning, never an error: the mail is sent.
+   * The message is built once: the Sent copy is that build, SMTP gets it minus the Bcc field.
    */
   async #deliver(spec: MimeSpec, removeDraft?: MessageRef): Promise<SendOutcome> {
     const envelope = envelopeFor(spec);
+    const storesCopy = this.account.provider !== 'gmail';
+    const raw = await buildMime(spec, { keepBcc: storesCopy });
     const { rejected } = await this.smtp(
       this.account,
-      await buildMime(spec, { keepBcc: false }),
+      storesCopy ? withoutBcc(raw, spec.bcc.length > 0) : raw,
       envelope,
     );
     // The addresses go into the tool result only: runTool never logs a result.
     const warnings = rejected.length > 0 ? [rejectedRecipientsWarning(rejected)] : [];
     let sentCopyId: string | null = null;
-    if (this.account.provider !== 'gmail') {
+    if (storesCopy) {
       try {
-        sentCopyId = await this.#storeSentCopy(spec);
+        sentCopyId = await this.#storeSentCopy(raw);
         if (sentCopyId === null) warnings.push(SENT_COPY_WITHOUT_ID_WARNING);
       } catch {
         warnings.push(SENT_COPY_FAILED_WARNING);
@@ -622,11 +625,10 @@ export class ImapMailWriter implements MailWriter {
     };
   }
 
-  /** APPENDs the sent message, Bcc included, to the Sent mailbox; null when it got no id. */
-  #storeSentCopy(spec: MimeSpec): Promise<string | null> {
+  /** APPENDs the sent message `raw`, Bcc included, to the Sent mailbox; null when it got no id. */
+  #storeSentCopy(raw: Buffer): Promise<string | null> {
     return this.pool.use(this.account, async (client) => {
       const path = await this.#special(client, '\\Sent');
-      const raw = await buildMime(spec, { keepBcc: true });
       const appended = await client.append(path, raw, ['\\Seen']);
       // A NO throws; imapflow answers false when it could not issue the APPEND at all.
       if (appended === false) throw new Error(`The server refused the APPEND to "${path}".`);

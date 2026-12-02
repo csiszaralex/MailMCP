@@ -3,8 +3,17 @@ import { parseJsonText } from '../boundary.js';
 import { isLoopbackHost } from '../config/runtime.js';
 import type { Clock } from './tokens.js';
 
-/** D10: client_id metadata documents are fetched only from these origins (also rules out SSRF). */
-export const ALLOWED_CLIENT_ORIGINS = ['https://claude.ai', 'https://claude.com'] as const;
+/**
+ * D10, D47: the only client_id URLs whose metadata document is fetched (this also rules out SSRF).
+ * Measured on 2026-11-28 from the `client` field of the production login_ok log lines: the claude.ai
+ * connector and Claude Code. An exact list, not an origin: with an origin anyone could name any path
+ * on it, such as a document published there, as a client_id. A client that moves to a new id fails
+ * with authorize_rejected, whose `client` field shows the id to add here.
+ */
+export const ALLOWED_CLIENT_IDS = [
+  'https://claude.ai/oauth/mcp-oauth-client-metadata',
+  'https://claude.ai/oauth/claude-code-client-metadata',
+] as const;
 
 /** D35: fetch limits and cache lifetime. */
 export const CIMD_FETCH_TIMEOUT_MS = 5000;
@@ -13,8 +22,9 @@ export const CIMD_CACHE_TTL_MS = 10 * 60_000;
 /** D35: a failed fetch is remembered this long, and its error is thrown again meanwhile. */
 export const CIMD_FAILURE_TTL_MS = 60_000;
 /**
- * D35: fetches running at the same time, over all client ids. Anyone can name any path on an
- * allowed origin, so a resolve beyond this fails at once instead of queueing.
+ * D35: fetches running at the same time, over all client ids. A resolve beyond this fails at once
+ * instead of queueing. With one fetch per id, ALLOWED_CLIENT_IDS alone keeps the count at its
+ * length, so this is a backstop for a longer list.
  */
 export const CIMD_MAX_CONCURRENT_FETCHES = 4;
 const TOO_MANY_FETCHES = 'Too many client metadata requests, try again.';
@@ -42,24 +52,11 @@ const metadataSchema = z.object({
   token_endpoint_auth_method: z.literal('none'),
 });
 
-function isAllowedOrigin(origin: string): boolean {
-  return ALLOWED_CLIENT_ORIGINS.some((allowed) => allowed === origin);
-}
-
-/** The client_id URL if it may be fetched: canonical https URL on an allowed origin with a path. */
-function allowedClientUrl(clientId: string): URL | undefined {
-  if (!URL.canParse(clientId)) return undefined;
+/** The client_id URL if it may be fetched: one of the allowed ids, as a canonical https URL. */
+function allowedClientUrl(clientId: string, allowed: readonly string[]): URL | undefined {
+  if (!allowed.includes(clientId) || !URL.canParse(clientId)) return undefined;
   const url = new URL(clientId);
-  const ok =
-    url.href === clientId &&
-    url.protocol === 'https:' &&
-    isAllowedOrigin(url.origin) &&
-    url.pathname !== '' &&
-    url.pathname !== '/' &&
-    url.hash === '' &&
-    url.username === '' &&
-    url.password === '';
-  return ok ? url : undefined;
+  return url.href === clientId && url.protocol === 'https:' ? url : undefined;
 }
 
 async function readLimitedText(response: Response, host: string): Promise<string> {
@@ -99,14 +96,22 @@ export class CimdResolver {
   /** One fetch per client id: concurrent resolves of the same id share it. */
   private readonly inFlight = new Map<string, Promise<ClientMetadata>>();
 
-  constructor(fetchFn: typeof fetch, clock: Clock) {
+  private readonly allowedIds: readonly string[];
+
+  /** allowedIds is for tests of the generic mechanisms; production uses ALLOWED_CLIENT_IDS. */
+  constructor(
+    fetchFn: typeof fetch,
+    clock: Clock,
+    allowedIds: readonly string[] = ALLOWED_CLIENT_IDS,
+  ) {
     this.fetchFn = fetchFn;
     this.clock = clock;
+    this.allowedIds = allowedIds;
   }
 
   /** Fetches and validates the client's metadata document (D35); throws CimdError. */
   async resolve(clientId: string): Promise<ClientMetadata> {
-    const url = allowedClientUrl(clientId);
+    const url = allowedClientUrl(clientId, this.allowedIds);
     if (url === undefined) {
       throw new CimdError('client_id is not an allowed client metadata URL.');
     }

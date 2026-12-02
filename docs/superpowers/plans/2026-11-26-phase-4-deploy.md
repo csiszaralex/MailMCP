@@ -8,7 +8,7 @@
 
 **Tech Stack:** a 3. fázisé. Új függőség nincs. CI: `actions/checkout` v7.0.1, `pnpm/action-setup` v6.1.1, `actions/setup-node` v7.1.0, `docker/login-action` v4.8.0, `docker/metadata-action` v6.2.0, `docker/setup-buildx-action` v4.4.1, `docker/build-push-action` v7.4.0, a záró review után commit SHA-ra rögzítve.
 
-**Spec:** [`docs/superpowers/specs/2026-11-22-mailmcp-design.md`](../specs/2026-11-22-mailmcp-design.md), különösen a „Deploy” fejezet és a „Telepítés (4. fázis döntései)” tábla (D38-D48).
+**Spec:** [`docs/superpowers/specs/2026-11-22-mailmcp-design.md`](../specs/2026-11-22-mailmcp-design.md), különösen a „Deploy” fejezet és a „Telepítés (4. fázis döntései)” tábla (D38-D50).
 
 ---
 
@@ -28,7 +28,7 @@ Az 1-3. fázis tervének Global Constraints része változatlanul érvényes (co
 - **Lokális Docker:** 29.6.2, a build és a konténer itt kipróbálható.
 - **pnpm:** `packageManager` `pnpm@12.21.0+sha512...`; a `pnpm-workspace.yaml` `allowBuilds` minden build scriptet tilt, natív modul nincs.
 - **Az SQLite fájl:** `<MAILMCP_DATA_DIR>/mailmcp.sqlite` (`STORE_FILE_NAME`, `src/store/store.ts`), mellette `-wal` és `-shm`.
-- **AS metaadat útvonala:** `AUTHORIZATION_SERVER_METADATA_PATH` (a Task 2 óta `src/auth/resources.ts`, hogy a healthcheck ne töltse be a Honót és az SDK-t).
+- **AS metaadat útvonala:** `AUTHORIZATION_SERVER_METADATA_PATH` (a Task 2 óta `src/auth/resources.ts`, hogy a healthcheck ne töltse be a Honót). Az SDK-t ez még nem zárta ki: a `cli.ts` a `tokens.ts`-en, a `runtime.ts` a `load.ts`-en át az SDK-t, a zodot és a yamlt is betöltötte. A Task 9 óta csak Node beépített modult tölt be, ezt a `cli.test.ts` „the CLI module graph” tesztje őrzi.
 - **Infra repó mintái:** saját Node app SQLite-tal: `journal/docker-compose.yml` (`x-svc` anchor, `mem_limit`, `NODE_OPTIONS`, Traefik címkék, `traefik.docker.network`). Hostnév: `<stack>/stack.vars` `APP_HOST=...`, a compose-ban `${APP_HOST:?}`. Belső háló a Traefikkel: `admin_network` (`bin/vps-from-scratch.sh` hozza létre `--internal`-lal, a `proxy/docker-compose.yml` külső hálóként hivatkozik rá). Végpontok és várt kódok: `common/endpoints.json`, ezt olvassa a `scripts/Test-PublicEndpoints.ps1` és a `kuma/tofu`. Stackek táblája: `README.md` „Stackek”. Az `oom_score_adj` értékek indoka: `README.md` „Compose konvenciók”.
 
 ## Review Focus

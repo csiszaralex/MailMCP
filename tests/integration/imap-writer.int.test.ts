@@ -576,6 +576,36 @@ describe('send', () => {
     expect(copy.flags).toContain('\\Seen');
   });
 
+  it('stores the delivered message as the sent copy, Bcc added', async () => {
+    const out = await writer.send(
+      composition({
+        to: ['bob@example.com'],
+        bcc: ['alice@example.com'],
+        subject: 'Same build',
+        body: 'With a file',
+        attachments: [
+          {
+            content: Buffer.from('%PDF-1.4 same').toString('base64'),
+            filename: 'same.pdf',
+            mimeType: 'application/pdf',
+            inline: false,
+          },
+        ],
+      }),
+    );
+    if (out.sentCopyId === null) throw new Error('no sent copy');
+    const received = (await bobReader.getMessage(await receivedByBob('Same build'), 'raw')).body;
+    const copy = (await reader.getMessage(decodeMessageId(out.sentCopyId), 'raw')).body;
+    if (received === null || copy === null) throw new Error('no raw source');
+    expect(copy).toMatch(/^Bcc: alice@example\.com/im);
+    expect(received).not.toMatch(/^Bcc:/im);
+    // The body, multipart boundary included, is the same bytes: one build served both. GreenMail
+    // stores a delivered message without its final CRLF, so that is left out of the comparison.
+    const body = (raw: string): string => raw.slice(raw.indexOf('\r\n\r\n')).trimEnd();
+    expect(body(received)).toContain('same.pdf');
+    expect(body(received)).toBe(body(copy));
+  });
+
   it('delivers to the Bcc recipient through the envelope', async () => {
     const recording = recordingWriter();
     const out = await recording.writer.send(

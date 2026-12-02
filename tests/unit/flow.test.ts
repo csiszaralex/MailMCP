@@ -43,9 +43,12 @@ const CLAUDE_CODE_DOC = {
   response_types: ['code'],
   token_endpoint_auth_method: 'none',
 };
-/** A second, invented client whose redirect URI carries its own query. */
-const WEB_ID = 'https://claude.com/oauth/web-client-metadata';
-const WEB_REDIRECT = 'https://claude.com/api/callback?tenant=a%20b';
+/**
+ * The second allowed id, the claude.ai connector, with an invented document whose redirect URI
+ * carries its own query.
+ */
+const WEB_ID = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
+const WEB_REDIRECT = 'https://claude.ai/api/callback?tenant=a%20b';
 const WEB_DOC = {
   client_id: WEB_ID,
   redirect_uris: [WEB_REDIRECT],
@@ -228,7 +231,7 @@ describe('AuthorizationFlow start', () => {
       IP,
     );
     if (started.kind !== 'login') throw new Error('expected a login page');
-    expect(started.view.redirectHost).toBe('claude.com');
+    expect(started.view.redirectHost).toBe('claude.ai');
     expect(started.view.loopbackRedirect).toBe(false);
   });
 
@@ -249,10 +252,10 @@ describe('AuthorizationFlow start', () => {
 
   it('shows the CIMD error message when the metadata cannot be fetched', async () => {
     const s = setup();
-    const result = await s.flow.start(
-      authorizeParams({ client_id: 'https://claude.ai/missing' }),
-      IP,
-    );
+    const notFound = (): Promise<Response> =>
+      Promise.resolve(new Response('not found', { status: 404 }));
+    const flow = new AuthorizationFlow({ ...s.deps, cimd: new CimdResolver(notFound, s.now) });
+    const result = await flow.start(authorizeParams(), IP);
     expect(expectErrorPage(result)).toBe('Client metadata from claude.ai answered HTTP 404.');
   });
 

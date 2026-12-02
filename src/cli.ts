@@ -3,7 +3,6 @@ import { request } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { hashPassword } from './auth/password.js';
 import { AUTHORIZATION_SERVER_METADATA_PATH } from './auth/resources.js';
-import { clientHost } from './auth/tokens.js';
 import { base32Encode, newTotpSecret, otpauthUri } from './auth/totp.js';
 import { loadHealthTarget, type HealthTarget } from './config/runtime.js';
 import { errorClass } from './log.js';
@@ -109,7 +108,7 @@ function tokensList(io: CliIo): number {
       io.stdout(
         `${[
           grant.id,
-          clientHost(grant.clientId) ?? '-',
+          grant.clientId,
           grant.resource,
           iso(grant.createdAt),
           iso(grant.lastUsedAt),

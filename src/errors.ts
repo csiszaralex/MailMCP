@@ -21,7 +21,11 @@ export type MailErrorCode =
   /** The SMTP server refused or failed to send the message. */
   | 'send_failed'
   /** The IMAP server refused a flag, label or move change; changes stored before it are kept. */
-  | 'update_failed';
+  | 'update_failed'
+  /** A memory-heavy call waited too long for the process-wide slot (D50); nothing was done. */
+  | 'busy'
+  /** The client cancelled a memory-heavy call while it waited for its slot (D50); nothing was done. */
+  | 'cancelled';
 
 /** An expected failure whose message is safe to show to the MCP client. */
 export class MailError extends Error {
