@@ -4,7 +4,9 @@ import { searchAccounts } from '../aggregate/search.js';
 import { decodeCursor, decodeMessageId, decodeThreadId, encodeCursor } from '../ids.js';
 import type { Logger, LogTarget } from '../log.js';
 import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../mail/imap-provider.js';
-import type { MailProvider, MessageSummary } from '../mail/types.js';
+import { parseGmailWebRef } from '../gmail-web.js';
+import type { MailProvider, MessageDetail, MessageSummary, ThreadPage } from '../mail/types.js';
+import { gmailMessage, gmailThread } from './gmail-lookup.js';
 import type { MailWriter } from '../mail/write-types.js';
 import { runHeavy, runHeavyIf } from './heavy.js';
 import { jsonResult, toolRunner, ToolFailure, UNTRUSTED_NOTE } from './result.js';
@@ -31,6 +33,9 @@ const READ_ONLY = { readOnlyHint: true, openWorldHint: true } as const;
  */
 export const ATTACHMENT_SIZE_NOTE =
   "An attachment's size is its encoded size on the server: a base64 file is about 3/4 of it.";
+/** get_message and get_thread also take what the Gmail web interface shows (D51). */
+export const GMAIL_LINK_NOTE =
+  'A Gmail web link (https://mail.google.com/mail/u/0/#inbox/...) or its last segment also works; every Gmail account on this endpoint is searched for it.';
 /** Most messages per page of search and list_drafts (spec: at most 50 per page). */
 export const PAGE_SIZE_LIMIT = 50;
 const pageSizeSchema = z.int().min(1).max(PAGE_SIZE_LIMIT).default(20);
@@ -52,6 +57,9 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
   const { inScope, requestedAccount, onlyAccount } = scopeHelpers(scope);
   const providerOf = (accountId: string): MailProvider => deps.providerFor(inScope(accountId).id);
   const run = toolRunner(deps.log);
+  /** The endpoint's Gmail accounts, in config order: where a Gmail link is looked up (D51). */
+  const gmailProviders = (): MailProvider[] =>
+    scope.accounts.filter((a) => a.provider === 'gmail').map((a) => deps.providerFor(a.id));
   const accountTarget = (requested: string | undefined): LogTarget => ({
     account: requestedAccount(requested),
     id: null,
@@ -152,15 +160,26 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     {
       title: 'Get a message',
       description: `Returns one message with its attachment list. format: plain (default), html, metadata or raw. ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({ messageId: z.string(), format: formatSchema }),
+      inputSchema: z.object({
+        messageId: z.string().describe(`A message id. ${GMAIL_LINK_NOTE}`),
+        format: formatSchema,
+      }),
       annotations: READ_ONLY,
     },
     (args, ctx) =>
       run('get_message', messageTarget(args.messageId), async () => {
-        const ref = decodeMessageId(args.messageId);
-        const provider = providerOf(ref.account);
+        // An invalid or foreign id fails here, before the call waits for the heavy slot.
+        const web = parseGmailWebRef(args.messageId);
+        let load: () => Promise<MessageDetail>;
+        if (web === null) {
+          const ref = decodeMessageId(args.messageId);
+          const provider = providerOf(ref.account);
+          load = () => provider.getMessage(ref, args.format);
+        } else {
+          load = () => gmailMessage(gmailProviders(), web, args.format);
+        }
         return runHeavyIf(args.format === 'raw', ctx.mcpReq.signal, async () =>
-          jsonResult(await provider.getMessage(ref, args.format)),
+          jsonResult(await load()),
         );
       }),
   );
@@ -170,19 +189,27 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     {
       title: 'Get a conversation',
       description: `Returns the messages of a conversation in chronological order: the newest ${String(THREAD_MESSAGE_LIMIT)} at most, with olderOmitted counting the older ones left out. format: plain (default), html or metadata; raw only through get_message. ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({ threadId: z.string(), format: formatSchema }),
+      inputSchema: z.object({
+        threadId: z.string().describe(`A thread id. ${GMAIL_LINK_NOTE}`),
+        format: formatSchema,
+      }),
       annotations: READ_ONLY,
     },
     (args, ctx) =>
       run('get_thread', threadTarget(args.threadId), async () => {
-        const ref = decodeThreadId(args.threadId);
-        const provider = providerOf(ref.account);
+        const web = parseGmailWebRef(args.threadId);
+        let load: () => Promise<ThreadPage>;
+        if (web === null) {
+          const ref = decodeThreadId(args.threadId);
+          const provider = providerOf(ref.account);
+          load = () => provider.getThread(ref, args.format);
+        } else {
+          load = () => gmailThread(gmailProviders(), web, args.format);
+        }
         // Up to THREAD_MESSAGE_LIMIT bodies of BODY_TEXT_LIMIT_BYTES each. metadata fetches no body,
         // and getThread refuses raw before any download.
         const bodies = args.format === 'plain' || args.format === 'html';
-        return runHeavyIf(bodies, ctx.mcpReq.signal, async () =>
-          jsonResult(await provider.getThread(ref, args.format)),
-        );
+        return runHeavyIf(bodies, ctx.mcpReq.signal, async () => jsonResult(await load()));
       }),
   );
 
