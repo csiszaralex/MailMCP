@@ -35,8 +35,8 @@ import {
  *
  *   pnpm exec tsx scripts/measure-attachment-memory.ts [--ok-mib 11.5] [--large-mib 14] [--n 3]
  *     [--forward-mib 9.9] [--heap-mib 170] [--scenarios one,sequential,parallel,too-large,
- *     two-accounts,send,send-two-accounts,forward,forward-two-accounts,update-draft,thread,
- *     thread-two-accounts,raw]
+ *     two-accounts,send,send-two-accounts,forward,forward-two-accounts,update-draft,
+ *     update-draft-queued,thread,thread-two-accounts,raw]
  *
  * two-accounts downloads the ok attachment of alice and of bob at once: two accounts have two
  * ImapPool entries, so two IMAP connections; only the shared slot of memory-heavy calls
@@ -44,7 +44,9 @@ import {
  * SEND_ATTACHMENT_BYTES attachment; alice is not a Gmail account, so the writer also stores a Sent
  * copy. forward forwards alice's mail with a --forward-mib attachment. The -two-accounts variants
  * run the same call on alice and on bob at once. update-draft replaces the --forward-mib
- * attachment of a draft seeded in alice's Drafts with a new SEND_ATTACHMENT_BYTES one. thread
+ * attachment of a draft seeded in alice's Drafts with a new SEND_ATTACHMENT_BYTES one.
+ * update-draft-queued does that while bob sends a SEND_ATTACHMENT_BYTES attachment, which waits
+ * for the slot with its arguments in memory: the most the slot and its one waiter allow. thread
  * calls get_thread (plain) on a thread of THREAD_MESSAGE_LIMIT messages of THREAD_MESSAGE_BYTES of
  * plain text each, linked by References as a non-Gmail server finds a thread; thread-two-accounts
  * does it on alice and bob at once. raw calls get_message in raw format on a RAW_MESSAGE_BYTES
@@ -68,6 +70,7 @@ const SCENARIOS = [
   'forward',
   'forward-two-accounts',
   'update-draft',
+  'update-draft-queued',
   'thread',
   'thread-two-accounts',
   'raw',
@@ -203,9 +206,14 @@ interface Mails {
   forward: string;
   /** A RAW_MESSAGE_BYTES text mail. */
   raw: string;
-  /** In the Drafts mailbox: a 1 KiB draft for the warm-up and a --forward-mib one. */
+  /**
+   * In the Drafts mailbox: a 1 KiB draft for the warm-up and a --forward-mib one, and the same pair
+   * for update-draft-queued, as an update replaces its draft and update-draft runs first.
+   */
   warmupDraft: string;
   draft: string;
+  queuedWarmupDraft: string;
+  queuedDraft: string;
   /** Thread ids, set only when seeded for a thread scenario: a 2-message 1 KiB thread, and one of THREAD_MESSAGE_LIMIT messages. */
   warmupThread?: string;
   thread?: string;
@@ -233,7 +241,7 @@ async function idsBySubject(
 
 /**
  * Creates the WRITE_MAILBOXES folders the server's writer uses (the Sent copy goes there),
- * appends the five test mails to the account's INBOX and the two drafts to its Drafts, and
+ * appends the five test mails to the account's INBOX and the four drafts to its Drafts, and
  * returns their message ids. With `withThreads` it also appends the two threads to the INBOX.
  */
 async function seedMails(account: Account, withThreads: boolean): Promise<Mails> {
@@ -265,6 +273,13 @@ async function seedMails(account: Account, withThreads: boolean): Promise<Mails>
   const drafts = {
     warmupDraft: mailWithAttachment(to, 'warmupDraft', 'warmup-draft.bin', randomBytes(1024)),
     draft: mailWithAttachment(to, 'draft', 'draft.bin', randomBytes(forwardBytes)),
+    queuedWarmupDraft: mailWithAttachment(
+      to,
+      'queuedWarmupDraft',
+      'warmup-draft.bin',
+      randomBytes(1024),
+    ),
+    queuedDraft: mailWithAttachment(to, 'queuedDraft', 'draft.bin', randomBytes(forwardBytes)),
   };
   for (const raw of Object.values(drafts)) {
     await client.append(WRITE_MAILBOXES.drafts, raw, ['\\Draft', '\\Seen']);
@@ -287,6 +302,8 @@ async function seedMails(account: Account, withThreads: boolean): Promise<Mails>
     raw: id('raw'),
     warmupDraft: id('warmupDraft'),
     draft: id('draft'),
+    queuedWarmupDraft: id('queuedWarmupDraft'),
+    queuedDraft: id('queuedDraft'),
     ...(withThreads && {
       warmupThread: threadIdOf(account, 'warmupThread'),
       thread: threadIdOf(account, 'thread'),
@@ -512,6 +529,10 @@ async function measure(gm: GreenMail, all: AccountMails, scenario: Scenario): Pr
       for (const own of forwarded) await forward(client, own.warmup);
     }
     if (scenario === 'update-draft') await updateDraft(client, mails.warmupDraft, warmupContent);
+    if (scenario === 'update-draft-queued') {
+      await updateDraft(client, mails.queuedWarmupDraft, warmupContent);
+      await sendFrom(client, gm.bob, warmupContent);
+    }
     // Warm-up of the read paths: a 2-message thread (the outcome is not checked), a 1 KiB raw.
     const seeded = (threadId: string | undefined): string => {
       if (threadId === undefined) throw new Error('thread scenarios need seeded threads');
@@ -547,6 +568,12 @@ async function measure(gm: GreenMail, all: AccountMails, scenario: Scenario): Pr
           return Promise.all(forwarded.map((own) => forward(client, own.forward)));
         case 'update-draft':
           return [await updateDraft(client, mails.draft, sendContent)];
+        case 'update-draft-queued':
+          // Whichever reaches the slot first runs while the other waits with its arguments.
+          return Promise.all([
+            updateDraft(client, mails.queuedDraft, sendContent),
+            sendFrom(client, gm.bob, sendContent),
+          ]);
         case 'thread':
         case 'thread-two-accounts':
           return Promise.all(forwarded.map((own) => getThread(client, seeded(own.thread))));
