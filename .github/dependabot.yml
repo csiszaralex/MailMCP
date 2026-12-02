@@ -1,8 +1,31 @@
-# The workflow pins every action to a commit; this keeps those pins current. Each update is a pull
-# request that goes through CI and review like any other change.
+# Each update is a pull request that goes through CI and review like any other change. The commit
+# messages follow Conventional Commits with one scope.
 version: 2
 updates:
+  # The workflow pins every action to a commit; this keeps those pins current.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    commit-message:
+      prefix: ci(github)
+  # The base image in the Dockerfile's first FROM line, tag and digest (D39). A new Node version
+  # also needs .node-version: tests/unit/docker-image.test.ts fails the pull request until then.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build(docker)
+  # package.json and pnpm-lock.yaml. Minor and patch updates come together in one pull request;
+  # a major update comes alone, so its breaking changes can be measured first.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build(deps)
+    groups:
+      minor-and-patch:
+        patterns: ['*']
+        update-types: [minor, patch]
