@@ -596,7 +596,7 @@ export class ImapMailWriter implements MailWriter {
     const raw = await buildMime(spec, { keepBcc: storesCopy });
     const { rejected } = await this.smtp(
       this.account,
-      storesCopy ? withoutBcc(raw) : raw,
+      storesCopy ? withoutBcc(raw, spec.bcc.length > 0) : raw,
       envelope,
     );
     // The addresses go into the tool result only: runTool never logs a result.

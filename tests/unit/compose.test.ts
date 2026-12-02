@@ -103,7 +103,7 @@ describe('buildMime', () => {
     const message = spec({ cc: [alice], bcc: many });
     const copy = await buildMime(message, { keepBcc: true });
     expect(copy.toString()).toMatch(/^Bcc: .*\r\n[ \t]/m);
-    expect(withoutBcc(copy).equals(await buildMime(message, { keepBcc: false }))).toBe(true);
+    expect(withoutBcc(copy, true).equals(await buildMime(message, { keepBcc: false }))).toBe(true);
   });
 
   it('keeps the parts of a multipart message byte for byte', async () => {
@@ -117,15 +117,21 @@ describe('buildMime', () => {
     const boundaryFree = (raw: Buffer): string =>
       raw.toString().replaceAll(/--_NmP-[0-9a-f]+/g, 'B');
     const copy = await buildMime(message, { keepBcc: true });
-    expect(boundaryFree(withoutBcc(copy))).toBe(
+    expect(boundaryFree(withoutBcc(copy, true))).toBe(
       boundaryFree(await buildMime(message, { keepBcc: false })),
     );
-    expect(withoutBcc(copy).toString()).not.toMatch(/^Bcc:/im);
+    expect(withoutBcc(copy, true).toString()).not.toMatch(/^Bcc:/im);
   });
 
   it('returns a message without Bcc as it is', async () => {
     const raw = await buildMime(spec(), { keepBcc: true });
-    expect(withoutBcc(raw)).toBe(raw);
+    expect(withoutBcc(raw, false)).toBe(raw);
+  });
+
+  it('throws instead of sending when the message has Bcc recipients but no Bcc field is found', async () => {
+    // keepBcc false stands for a build whose Bcc field the pattern does not recognize.
+    const raw = await buildMime(spec({ bcc: [eve] }), { keepBcc: false });
+    expect(() => withoutBcc(raw, true)).toThrow(/Bcc field/);
   });
 
   it('encodes accented subjects and file names', async () => {

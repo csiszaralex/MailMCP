@@ -275,7 +275,7 @@ function expectOneBuild(sent: Buffer[], appended: Buffer[]): void {
   expect(copy.toString()).toMatch(/^Bcc: dave@example\.org\r$/m);
   expect(delivered.toString()).not.toMatch(/^Bcc:/im);
   expect(delivered.toString()).toMatch(/boundary=/);
-  expect(withoutBcc(copy).equals(delivered)).toBe(true);
+  expect(withoutBcc(copy, true).equals(delivered)).toBe(true);
 }
 
 /** The draft REF (uid 4) removed by UID EXPUNGE under a write lock on Drafts (D17). */
