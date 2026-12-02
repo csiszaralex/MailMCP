@@ -1,8 +1,9 @@
 # D39. The one place for the base image, pinned by digest (the multi-arch index). Its Node version
-# follows .node-version; tests/unit/docker-image.test.ts checks both.
-ARG NODE_IMAGE=node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+# follows .node-version; tests/unit/docker-image.test.ts checks both. It stays a literal FROM line
+# because Dependabot reads only those, not an ARG default (dependabot-core issue 2057).
+FROM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS node-image
 
-FROM ${NODE_IMAGE} AS base
+FROM node-image AS base
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 # The Node 26 image has no corepack: install the pnpm that package.json pins, and only after its
@@ -28,7 +29,7 @@ FROM base AS prod-deps
 RUN pnpm install --frozen-lockfile --ignore-scripts --prod
 
 # The runtime stage starts from the plain image, so pnpm and npm's global packages stay out.
-FROM ${NODE_IMAGE}
+FROM node-image
 ENV NODE_ENV=production \
     MAILMCP_HOST=0.0.0.0 \
     MAILMCP_DATA_DIR=/data \
