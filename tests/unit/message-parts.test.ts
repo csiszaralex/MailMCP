@@ -217,6 +217,10 @@ describe('minDecodedSize', () => {
         );
       }
     }
+    // Tight enough to refuse an oversized fully escaped file before downloading it.
+    expect(minDecodedSize(escapedSize(14_200_000, 76), 'Quoted-Printable')).toBeGreaterThan(
+      14_200_000 * 0.99,
+    );
   });
 
   it('gives no bound for a missing or unknown encoding', () => {
