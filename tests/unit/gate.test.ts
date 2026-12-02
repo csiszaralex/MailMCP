@@ -78,8 +78,50 @@ describe('Gate', () => {
     await running;
   });
 
-  it('refuses a limit below 1', () => {
+  it('rejects a call beyond maxWaiting at once, without running or queueing it', async () => {
+    const gate = new Gate(1, 1);
+    const log: string[] = [];
+    const a = pending(log, 'a');
+    const b = pending(log, 'b');
+    const first = gate.run(a.task);
+    const second = gate.run(b.task);
+    let ran = false;
+    await expect(
+      gate.run(() => {
+        ran = true;
+        return Promise.resolve();
+      }),
+    ).rejects.toMatchObject({ reason: 'full' });
+    a.finish();
+    await tick();
+    expect(log).toEqual(['start a', 'end a', 'start b']);
+    // b holds the slot and nobody waits, so one call may queue again.
+    const c = pending(log, 'c');
+    const third = gate.run(c.task);
+    b.finish();
+    await tick();
+    c.finish();
+    expect(await Promise.all([first, second, third])).toEqual(['a', 'b', 'c']);
+    expect(ran).toBe(false);
+  });
+
+  it('counts only waiters toward maxWaiting, not running tasks', async () => {
+    const gate = new Gate(2, 0);
+    const log: string[] = [];
+    const a = pending(log, 'a');
+    const b = pending(log, 'b');
+    const running = [gate.run(a.task), gate.run(b.task)];
+    await tick();
+    expect(log).toEqual(['start a', 'start b']);
+    await expect(gate.run(() => Promise.resolve('c'))).rejects.toMatchObject({ reason: 'full' });
+    a.finish();
+    b.finish();
+    expect(await Promise.all(running)).toEqual(['a', 'b']);
+  });
+
+  it('refuses a limit below 1 and a negative maxWaiting', () => {
     expect(() => new Gate(0)).toThrow(RangeError);
+    expect(() => new Gate(1, -1)).toThrow(RangeError);
   });
 });
 

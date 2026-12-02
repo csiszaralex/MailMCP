@@ -12,7 +12,7 @@ import { ATTACHMENT_SIZE_NOTE, PAGE_SIZE_LIMIT } from '../../src/tools/read-tool
 import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../../src/mail/imap-provider.js';
 import { SERVER_INFO } from '../../src/server.js';
 import { parseJsonText } from '../../src/boundary.js';
-import { BUSY_MESSAGE, HEAVY_WAIT_LIMIT_MS } from '../../src/tools/heavy.js';
+import { BUSY_MESSAGE, HEAVY_MAX_WAITING, HEAVY_WAIT_LIMIT_MS } from '../../src/tools/heavy.js';
 import { callWhileHeld, holdHeavySlot, settle } from './heavy-fixture.js';
 
 function account(id: string): Account {
@@ -435,7 +435,7 @@ describe('memory-heavy calls (D50)', () => {
     expect(result.isError).toBeFalsy();
   });
 
-  it('runs heavy calls one at a time across accounts and server instances, in arrival order', async () => {
+  it('runs heavy calls one at a time across accounts and server instances; one waits, the next is busy', async () => {
     const log: string[] = [];
     const finishers = new Map<string, () => void>();
     const blocking = (step: string): Promise<void> => {
@@ -483,28 +483,23 @@ describe('memory-heavy calls (D50)', () => {
       arguments: { threadId: threadOf('b') },
     });
     await settle();
-    const third = (await freshClient(slowDeps)).callTool({
+    // The queue holds HEAVY_MAX_WAITING calls; the next one is refused before it reaches the mail layer.
+    expect(HEAVY_MAX_WAITING).toBe(1);
+    const third = await (
+      await freshClient(slowDeps)
+    ).callTool({
       name: 'get_message',
       arguments: { messageId: messageOf('b'), format: 'raw' },
     });
-    // Both later requests reach their tool while the download still runs, and wait.
-    await settle();
+    expect(third.isError).toBe(true);
+    expect(textOf(third)).toBe(`busy: ${BUSY_MESSAGE}`);
     expect(log).toEqual(['start download a']);
     finishers.get('download a')?.();
     await waitFor('thread b');
     await settle();
     expect(log).toEqual(['start download a', 'end download a', 'start thread b']);
     finishers.get('thread b')?.();
-    await waitFor('raw b');
-    expect(log).toEqual([
-      'start download a',
-      'end download a',
-      'start thread b',
-      'end thread b',
-      'start raw b',
-    ]);
-    finishers.get('raw b')?.();
-    for (const result of await Promise.all([first, second, third])) {
+    for (const result of await Promise.all([first, second])) {
       expect(result.isError).toBeFalsy();
     }
   });

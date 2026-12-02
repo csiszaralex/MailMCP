@@ -1,10 +1,16 @@
-/** Why a waiter left the queue of a Gate without running its task. */
-export type GateWaitEnd = 'aborted' | 'timeout';
+/** Why a call of Gate.run did not run its task: it gave up, waited too long, or found the queue full. */
+export type GateWaitEnd = 'aborted' | 'timeout' | 'full';
 
-/** Rejects Gate.run when the caller gave up (the signal aborted) or waited too long. */
+/** Rejects Gate.run when the caller gave up (the signal aborted), waited too long or found no room to wait. */
+const GATE_WAIT_MESSAGES: Readonly<Record<GateWaitEnd, string>> = {
+  aborted: 'Gave up waiting for the gate.',
+  timeout: 'Waited too long for the gate.',
+  full: 'The queue of the gate is full.',
+};
+
 export class GateWaitError extends Error {
   constructor(readonly reason: GateWaitEnd) {
-    super(reason === 'aborted' ? 'Gave up waiting for the gate.' : 'Waited too long for the gate.');
+    super(GATE_WAIT_MESSAGES[reason]);
     this.name = 'GateWaitError';
   }
 }
@@ -16,18 +22,26 @@ export interface GateRunOptions {
   maxWaitMs?: number | undefined;
 }
 
-/** Runs at most `limit` tasks at a time; the others wait and start in arrival order. */
+/**
+ * Runs at most `limit` tasks at a time; up to `maxWaiting` others wait and start in arrival order,
+ * and a call beyond them is rejected at once ('full').
+ */
 export class Gate {
   #running = 0;
   readonly #waiting: (() => void)[] = [];
 
-  constructor(private readonly limit: number) {
+  constructor(
+    private readonly limit: number,
+    private readonly maxWaiting = Infinity,
+  ) {
     if (!Number.isInteger(limit) || limit < 1) throw new RangeError('limit must be at least 1');
+    if (!(maxWaiting >= 0)) throw new RangeError('maxWaiting must not be negative');
   }
 
   async run<T>(task: () => Promise<T>, options: GateRunOptions = {}): Promise<T> {
     if (options.signal?.aborted === true) throw new GateWaitError('aborted');
     if (this.#running >= this.limit) {
+      if (this.#waiting.length >= this.maxWaiting) throw new GateWaitError('full');
       await this.#wait(options);
     } else {
       this.#running += 1;
