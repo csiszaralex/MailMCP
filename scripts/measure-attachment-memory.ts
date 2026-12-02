@@ -8,9 +8,10 @@ import { ImapFlow } from 'imapflow';
 import { z } from 'zod';
 import { MCP_PATH } from '../src/auth/resources.js';
 import type { Account } from '../src/config/types.js';
-import { encodeMessageId } from '../src/ids.js';
+import { encodeMessageId, encodeThreadId } from '../src/ids.js';
+import { BODY_TEXT_LIMIT_BYTES, RAW_LIMIT_BYTES } from '../src/mail/body.js';
 import { OUTGOING_ATTACHMENTS_LIMIT_BYTES } from '../src/mail/compose.js';
-import { ATTACHMENT_LIMIT_BYTES } from '../src/mail/imap-provider.js';
+import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../src/mail/imap-provider.js';
 import { GREENMAIL_PASSWORD, WRITE_MAILBOXES } from '../tests/integration/greenmail-client.js';
 import { type GreenMail, startGreenMail } from '../tests/integration/greenmail.js';
 import {
@@ -26,14 +27,16 @@ import {
 /**
  * How much memory an attachment costs the server, end to end: download_attachment (IMAP fetch,
  * base64, the JSON-RPC answer and the HTTP response), and send or forward with an attachment (the
- * MIME build, SMTP to GreenMail and the Sent copy). GreenMail holds the mails; every scenario
+ * MIME build, SMTP to GreenMail and the Sent copy). It also measures two text read paths: get_thread
+ * and get_message in raw format. GreenMail holds the mails; every scenario
  * starts a fresh server process (attachment-memory-server.ts) with the production heap limit, so
  * its process.resourceUsage().maxRSS is that scenario's peak, and neither this process (the MCP
  * client and its copies of the answer) nor GreenMail counts.
  *
  *   pnpm exec tsx scripts/measure-attachment-memory.ts [--ok-mib 11.5] [--large-mib 14] [--n 3]
  *     [--forward-mib 9.9] [--heap-mib 170] [--scenarios one,sequential,parallel,too-large,
- *     two-accounts,send,send-two-accounts,forward,forward-two-accounts,update-draft]
+ *     two-accounts,send,send-two-accounts,forward,forward-two-accounts,update-draft,thread,
+ *     thread-two-accounts,raw]
  *
  * two-accounts downloads the ok attachment of alice and of bob at once: two accounts have two
  * ImapPool entries, so two IMAP connections; only the shared slot of memory-heavy calls
@@ -41,7 +44,13 @@ import {
  * SEND_ATTACHMENT_BYTES attachment; alice is not a Gmail account, so the writer also stores a Sent
  * copy. forward forwards alice's mail with a --forward-mib attachment. The -two-accounts variants
  * run the same call on alice and on bob at once. update-draft replaces the --forward-mib
- * attachment of a draft seeded in alice's Drafts with a new SEND_ATTACHMENT_BYTES one.
+ * attachment of a draft seeded in alice's Drafts with a new SEND_ATTACHMENT_BYTES one. thread
+ * calls get_thread (plain) on a thread of THREAD_MESSAGE_LIMIT messages of THREAD_MESSAGE_BYTES of
+ * plain text each, linked by References as a non-Gmail server finds a thread; thread-two-accounts
+ * does it on alice and bob at once. raw calls get_message in raw format on a RAW_MESSAGE_BYTES
+ * message. The thread mails are seeded only when a thread scenario is selected: they are about
+ * 100 MiB per account, and the thread scenarios take about 1.5 minutes together with the seeding.
+ * They stay in the default list, as get_thread is the heaviest read; pass --scenarios to skip them.
  */
 
 const MIB = 1024 * 1024;
@@ -59,10 +68,19 @@ const SCENARIOS = [
   'forward',
   'forward-two-accounts',
   'update-draft',
+  'thread',
+  'thread-two-accounts',
+  'raw',
 ] as const;
 type Scenario = (typeof SCENARIOS)[number];
 /** 1 KiB under the outgoing limit, so the send is accepted. */
 const SEND_ATTACHMENT_BYTES = OUTGOING_ATTACHMENTS_LIMIT_BYTES - 1024;
+/** A little over BODY_TEXT_LIMIT_BYTES, so every thread message is cut: the most a body costs. */
+const THREAD_MESSAGE_BYTES = Math.round(BODY_TEXT_LIMIT_BYTES * 1.05);
+/** 0.2 MiB under RAW_LIMIT_BYTES, so get_message accepts it. */
+const RAW_MESSAGE_BYTES = RAW_LIMIT_BYTES - Math.round(0.2 * MIB);
+/** Every thread message but the first names the first one's Message-ID (after a prefix). */
+const THREAD_ROOT_ID = 'root@example.com';
 /** Where the measured sends and forwards go: a GreenMail user, so SMTP accepts it. */
 const RECIPIENT = 'bob@example.com';
 
@@ -118,14 +136,79 @@ function mailWithAttachment(to: string, subject: string, filename: string, data:
   );
 }
 
+/** A plain-text mail of about `bytes` bytes (random base64 lines); `headers` are extra lines. */
+function textMail(to: string, subject: string, bytes: number, headers: string[] = []): Buffer {
+  const lineCount = Math.floor(bytes / (BASE64_LINE + 2));
+  const text = randomBytes(Math.ceil((lineCount * BASE64_LINE * 3) / 4)).toString('base64');
+  const lines: string[] = [];
+  for (let i = 0; i < lineCount; i++) {
+    lines.push(text.slice(i * BASE64_LINE, (i + 1) * BASE64_LINE));
+  }
+  return Buffer.from(
+    [
+      'From: Bob <bob@example.com>',
+      `To: ${to}`,
+      `Subject: ${subject}`,
+      'Date: Sat, 28 Nov 2026 08:00:00 +0000',
+      ...headers,
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      ...lines,
+      '',
+    ].join('\r\n'),
+  );
+}
+
+/** The Message-ID of the root of the thread named `prefix`, without the angle brackets. */
+const rootIdOf = (prefix: string): string => `${prefix}-${THREAD_ROOT_ID}`;
+
+/**
+ * The mails of one thread, oldest first: the first is the root, every later one names it in
+ * References and In-Reply-To (what thread-locate.ts searches for on a non-Gmail account). The
+ * subject is `prefix`, which also keeps the Message-IDs of two threads apart.
+ */
+function threadMails(to: string, prefix: string, count: number, bytes: number): Buffer[] {
+  return Array.from({ length: count }, (_, i) =>
+    textMail(
+      to,
+      prefix,
+      bytes,
+      i === 0
+        ? [`Message-ID: <${rootIdOf(prefix)}>`]
+        : [
+            `Message-ID: <${prefix}-${String(i)}@example.com>`,
+            `References: <${rootIdOf(prefix)}>`,
+            `In-Reply-To: <${rootIdOf(prefix)}>`,
+          ],
+    ),
+  );
+}
+
+/** The id of a thread seeded by threadMails in the INBOX, as the server derives it. */
+function threadIdOf(account: Account, prefix: string): string {
+  return encodeThreadId({
+    kind: 'references',
+    account: account.id,
+    mailbox: 'INBOX',
+    rootMessageId: rootIdOf(prefix),
+  });
+}
+
 interface Mails {
   warmup: string;
   ok: string;
   large: string;
   forward: string;
+  /** A RAW_MESSAGE_BYTES text mail. */
+  raw: string;
   /** In the Drafts mailbox: a 1 KiB draft for the warm-up and a --forward-mib one. */
   warmupDraft: string;
   draft: string;
+  /** Thread ids, set only when seeded for a thread scenario: a 2-message 1 KiB thread, and one of THREAD_MESSAGE_LIMIT messages. */
+  warmupThread?: string;
+  thread?: string;
 }
 
 /** The message ids of every message in `path`, by subject. */
@@ -150,10 +233,10 @@ async function idsBySubject(
 
 /**
  * Creates the WRITE_MAILBOXES folders the server's writer uses (the Sent copy goes there),
- * appends the four test mails to the account's INBOX and the two drafts to its Drafts, and
- * returns their message ids.
+ * appends the five test mails to the account's INBOX and the two drafts to its Drafts, and
+ * returns their message ids. With `withThreads` it also appends the two threads to the INBOX.
  */
-async function seedMails(account: Account): Promise<Mails> {
+async function seedMails(account: Account, withThreads: boolean): Promise<Mails> {
   const client = new ImapFlow({
     host: account.imap.host,
     port: account.imap.port,
@@ -170,8 +253,15 @@ async function seedMails(account: Account): Promise<Mails> {
     ok: mailWithAttachment(to, 'ok', 'ok.bin', randomBytes(okBytes)),
     large: mailWithAttachment(to, 'large', 'large.bin', randomBytes(largeBytes)),
     forward: mailWithAttachment(to, 'forward', 'forward.bin', randomBytes(forwardBytes)),
+    raw: textMail(to, 'raw', RAW_MESSAGE_BYTES),
   };
   for (const raw of Object.values(mails)) await client.append('INBOX', raw);
+  if (withThreads) {
+    for (const raw of threadMails(to, 'warmupThread', 2, 1024)) await client.append('INBOX', raw);
+    for (const raw of threadMails(to, 'thread', THREAD_MESSAGE_LIMIT, THREAD_MESSAGE_BYTES)) {
+      await client.append('INBOX', raw);
+    }
+  }
   const drafts = {
     warmupDraft: mailWithAttachment(to, 'warmupDraft', 'warmup-draft.bin', randomBytes(1024)),
     draft: mailWithAttachment(to, 'draft', 'draft.bin', randomBytes(forwardBytes)),
@@ -194,8 +284,13 @@ async function seedMails(account: Account): Promise<Mails> {
     ok: id('ok'),
     large: id('large'),
     forward: id('forward'),
+    raw: id('raw'),
     warmupDraft: id('warmupDraft'),
     draft: id('draft'),
+    ...(withThreads && {
+      warmupThread: threadIdOf(account, 'warmupThread'),
+      thread: threadIdOf(account, 'thread'),
+    }),
   };
 }
 
@@ -305,6 +400,36 @@ async function download(
   return decoded === expectedBytes ? 'ok' : `${String(decoded)} bytes`;
 }
 
+const threadSchema = z.object({ messages: z.array(z.unknown()) });
+
+/** One get_thread (plain) call: 'ok' (checked message count), the error code, or a mismatch. */
+async function getThread(client: Client, threadId: string): Promise<string> {
+  const result = toolResultSchema.parse(
+    await client.callTool(
+      { name: 'get_thread', arguments: { threadId, format: 'plain' } },
+      { timeout: 300_000 },
+    ),
+  );
+  const first = result.content[0];
+  if (first?.type !== 'text') return 'no text';
+  if (result.isError === true) return first.text.split(':')[0] ?? '';
+  const count = threadSchema.parse(JSON.parse(first.text)).messages.length;
+  return count === THREAD_MESSAGE_LIMIT ? 'ok' : `${String(count)} messages`;
+}
+
+/** One get_message call in raw format: 'ok' or the error code. */
+async function getRaw(client: Client, messageId: string): Promise<string> {
+  const result = toolResultSchema.parse(
+    await client.callTool(
+      { name: 'get_message', arguments: { messageId, format: 'raw' } },
+      { timeout: 300_000 },
+    ),
+  );
+  const first = result.content[0];
+  if (first?.type !== 'text') return 'no text';
+  return result.isError === true ? (first.text.split(':')[0] ?? '') : 'ok';
+}
+
 const sentSchema = z.object({ warnings: z.array(z.string()) });
 
 /** One send or forward call; returns 'ok', 'warning' (sent, with warnings) or the error code. */
@@ -378,6 +503,7 @@ async function measure(gm: GreenMail, all: AccountMails, scenario: Scenario): Pr
     // Warm-up of the write paths with a 1 KiB attachment, on each account the scenario uses.
     const both = scenario.endsWith('-two-accounts');
     const senders = both ? [gm.account, gm.bob] : [gm.account];
+    // The accounts whose mails the scenario uses (forwards, threads).
     const forwarded = both ? [all.alice, all.bob] : [all.alice];
     if (scenario.startsWith('send')) {
       for (const sender of senders) await sendFrom(client, sender, warmupContent);
@@ -386,6 +512,15 @@ async function measure(gm: GreenMail, all: AccountMails, scenario: Scenario): Pr
       for (const own of forwarded) await forward(client, own.warmup);
     }
     if (scenario === 'update-draft') await updateDraft(client, mails.warmupDraft, warmupContent);
+    // Warm-up of the read paths: a 2-message thread (the outcome is not checked), a 1 KiB raw.
+    const seeded = (threadId: string | undefined): string => {
+      if (threadId === undefined) throw new Error('thread scenarios need seeded threads');
+      return threadId;
+    };
+    if (scenario.startsWith('thread')) {
+      for (const own of forwarded) await getThread(client, seeded(own.warmupThread));
+    }
+    if (scenario === 'raw') await getRaw(client, mails.warmup);
 
     const baseline = await server.ask('baseline');
     const started = performance.now();
@@ -412,6 +547,11 @@ async function measure(gm: GreenMail, all: AccountMails, scenario: Scenario): Pr
           return Promise.all(forwarded.map((own) => forward(client, own.forward)));
         case 'update-draft':
           return [await updateDraft(client, mails.draft, sendContent)];
+        case 'thread':
+        case 'thread-two-accounts':
+          return Promise.all(forwarded.map((own) => getThread(client, seeded(own.thread))));
+        case 'raw':
+          return [await getRaw(client, mails.raw)];
       }
     };
     const outcomes = await Promise.race([run(), server.died]);
@@ -470,11 +610,16 @@ function printTable(rows: Row[]): void {
 process.stdout.write(
   `ok attachment ${mib(okBytes)} MiB, too-large one ${mib(largeBytes)} MiB, n=${String(n)}, ` +
     `sent one ${mib(SEND_ATTACHMENT_BYTES)} MiB, forwarded and draft one ${mib(forwardBytes)} MiB, ` +
+    `thread ${String(THREAD_MESSAGE_LIMIT)} x ${mib(THREAD_MESSAGE_BYTES)} MiB, raw ${mib(RAW_MESSAGE_BYTES)} MiB, ` +
     `server --max-old-space-size=${String(heapMib)}, ${process.platform} node ${process.version}\n`,
 );
 const gm = await startGreenMail();
 try {
-  const mails = { alice: await seedMails(gm.account), bob: await seedMails(gm.bob) };
+  const withThreads = scenarios.some((s) => s.startsWith('thread'));
+  const mails = {
+    alice: await seedMails(gm.account, withThreads),
+    bob: await seedMails(gm.bob, withThreads),
+  };
   const rows: Row[] = [];
   for (const scenario of scenarios) {
     try {
