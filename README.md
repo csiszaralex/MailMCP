@@ -2,7 +2,7 @@
 
 Távoli MCP szerver, amelyen keresztül a Claude egyszerre több postafiókot kezel: Gmailt, Google Workspace-t és bármilyen IMAP/SMTP fiókot. A képességei a Claude beépített Gmail connectoráét követik (keresés, olvasás, mellékletek, piszkozatok, címkék, kuka, küldés), csak nem egy, hanem tetszőleges számú fiókra.
 
-> **Állapot:** 4. fázis: a szerver Docker image-ként készül a CI-ben, és reverse proxy mögött fut. A claude.ai connector átvétele folyamatban.
+> **Állapot:** 4. fázis: a szerver Docker image-ként készül a CI-ben, és reverse proxy mögött fut. Élesben átvéve a claude.ai connectorral és a Claude Code-dal (2026-11-28).
 
 ## Mire jó
 
