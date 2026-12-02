@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import {
   createServer as createTcpServer,
@@ -7,7 +7,7 @@ import {
   type Socket,
 } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parsePasswordHash, verifyPassword } from '../../src/auth/password.js';
 import { runCli, type CliIo } from '../../src/cli.js';
@@ -150,7 +150,7 @@ describe('tokens list', () => {
     expect(h.out()).toBe('No grants.\n');
   });
 
-  it('prints one line per grant with host, resource, ISO times and state', async () => {
+  it('prints one line per grant with the full client_id, resource, ISO times and state', async () => {
     seedGrant('grant-active');
     seedGrant('grant-revoked', NOW);
     const h = harness([]);
@@ -160,7 +160,7 @@ describe('tokens list', () => {
     const fields = (lines.find((l) => l.startsWith('grant-active')) ?? '').split('  ');
     expect(fields).toEqual([
       'grant-active',
-      'claude.ai',
+      'https://claude.ai/oauth/client.json',
       'http://127.0.0.1:8787/mcp/work',
       '2026-11-25T08:00:00.000Z',
       '2026-11-26T09:30:00.000Z',
@@ -364,5 +364,39 @@ describe('health', () => {
     h.io.env = {};
     expect(await runCli(['health'], h.io)).toBe(1);
     expect(h.err()).toBe('mailmcp: MAILMCP_PUBLIC_URL is required.\n');
+  });
+});
+
+/**
+ * Every module src/cli.ts loads, following relative imports. `import type` is erased; any other
+ * import loads its module, even one that names only types (verbatimModuleSyntax).
+ */
+function loadedModules(entry: string): { files: Set<string>; packages: Set<string> } {
+  const files = new Set<string>();
+  const packages = new Set<string>();
+  const visit = (file: string): void => {
+    if (files.has(file)) return;
+    files.add(file);
+    const source = readFileSync(file, 'utf8');
+    for (const match of source.matchAll(
+      /^(?:import|export)(?!\s+type\s)[^'"]*?from\s+'([^']+)'/gms,
+    )) {
+      const specifier = match[1] ?? '';
+      if (specifier.startsWith('.'))
+        visit(resolve(dirname(file), specifier.replace(/\.js$/, '.ts')));
+      else packages.add(specifier);
+    }
+  };
+  visit(resolve(entry));
+  return { files, packages };
+}
+
+describe('the CLI module graph', () => {
+  // The Docker healthcheck runs the CLI every 30 s (D40), so it loads Node built-ins only: no MCP
+  // SDK, zod or yaml.
+  it('loads no package outside Node', () => {
+    const { files, packages } = loadedModules('src/cli.ts');
+    expect(files.size).toBeGreaterThan(5);
+    expect([...packages].filter((name) => !name.startsWith('node:'))).toEqual([]);
   });
 });

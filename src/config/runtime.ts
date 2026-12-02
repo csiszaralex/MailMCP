@@ -2,12 +2,33 @@ import { base32Decode } from '../auth/totp.js';
 import { parsePasswordHash, type PasswordHash } from '../auth/password.js';
 import { MailError } from '../errors.js';
 import { DEFAULT_DATA_DIR } from '../store/store.js';
-import { parseDebug, parsePort } from './load.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
 const MIN_TOTP_SECRET_BYTES = 10;
 const DEFAULT_HOST = '127.0.0.1';
+
+export const DEFAULT_PORT = 8787;
+
+/** MAILMCP_PORT: unset means DEFAULT_PORT; anything but a decimal 1-65535 stops the start. */
+export function parsePort(value: string | undefined): number {
+  if (value === undefined) return DEFAULT_PORT;
+  const port = /^\d{1,5}$/.test(value) ? Number(value) : NaN;
+  if (!(port >= 1 && port <= 65535)) {
+    throw new MailError(
+      'config_invalid',
+      `MAILMCP_PORT must be an integer from 1 to 65535, got "${value}".`,
+    );
+  }
+  return port;
+}
+
+/** MAILMCP_DEBUG: unset or 0 is off, 1 is on; anything else stops the start. */
+export function parseDebug(value: string | undefined): boolean {
+  if (value === undefined || value === '0') return false;
+  if (value === '1') return true;
+  throw new MailError('config_invalid', `MAILMCP_DEBUG must be 0 or 1, got "${value}".`);
+}
 
 export interface RuntimeConfig {
   /** Origin only, e.g. http://127.0.0.1:8787 */

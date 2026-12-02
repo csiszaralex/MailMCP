@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../../src/auth/password.js';
-import { isLoopbackHost, loadHealthTarget, loadRuntime } from '../../src/config/runtime.js';
+import {
+  DEFAULT_PORT,
+  isLoopbackHost,
+  loadHealthTarget,
+  loadRuntime,
+  parseDebug,
+  parsePort,
+} from '../../src/config/runtime.js';
 import { MailError } from '../../src/errors.js';
 
 const HASH = hashPassword('correct horse battery staple');
@@ -21,6 +28,43 @@ function failure(env: Record<string, string | undefined>): MailError {
   }
   throw new Error('loadRuntime did not throw');
 }
+
+/** A config_invalid error that names the variable. */
+function expectEnvError(parse: () => void, variable: string): void {
+  expect(parse).toThrow(
+    expect.objectContaining({
+      code: 'config_invalid',
+      message: expect.stringContaining(variable) as string,
+    }) as Error,
+  );
+}
+
+describe('parsePort', () => {
+  it('defaults when unset and accepts a valid port', () => {
+    expect(parsePort(undefined)).toBe(DEFAULT_PORT);
+    expect(parsePort('9000')).toBe(9000);
+  });
+
+  it('rejects anything but an integer from 1 to 65535', () => {
+    for (const bad of ['', 'abc', '0', '65536', '80.5', ' 80', '-1']) {
+      expectEnvError(() => parsePort(bad), 'MAILMCP_PORT');
+    }
+  });
+});
+
+describe('parseDebug', () => {
+  it('is off when unset or 0 and on for 1', () => {
+    expect(parseDebug(undefined)).toBe(false);
+    expect(parseDebug('0')).toBe(false);
+    expect(parseDebug('1')).toBe(true);
+  });
+
+  it('rejects anything else', () => {
+    for (const bad of ['yes', '', 'true', '2', ' 1']) {
+      expectEnvError(() => parseDebug(bad), 'MAILMCP_DEBUG');
+    }
+  });
+});
 
 describe('loadRuntime', () => {
   it('applies the defaults', () => {
