@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig, passwordEnvName } from '../../src/config/load.js';
+import { DESCRIPTION_MAX_CHARS } from '../../src/config/schema.js';
 import { MailError } from '../../src/errors.js';
 
 const VALID = `
@@ -59,6 +60,34 @@ describe('loadConfig', () => {
     expect(JSON.stringify(config.accounts)).not.toContain('p1');
     expect(personal?.owner).toBe('alex');
     expect(personal?.signature).toBe('Cheers\n');
+  });
+
+  it('loads an account description, and none when it is left out (D52)', () => {
+    const yaml = VALID.replace(
+      '    level: draft\n',
+      '    level: draft\n    description: Bookings and guests\n',
+    );
+    const config = loadConfig(yaml, ENV);
+    expect(config.accounts[1]?.description).toBe('Bookings and guests');
+    expect(config.accounts[0]?.description).toBeUndefined();
+  });
+
+  it('rejects a description of more than one line or over the limit', () => {
+    const multiLine = VALID.replace(
+      '    level: draft\n',
+      '    level: draft\n    description: "Bookings\\nand guests"\n',
+    );
+    expectConfigError(() => loadConfig(multiLine, ENV), 'description must be one line');
+    const long = VALID.replace(
+      '    level: draft\n',
+      `    level: draft\n    description: ${'x'.repeat(DESCRIPTION_MAX_CHARS + 1)}\n`,
+    );
+    expectConfigError(() => loadConfig(long, ENV), 'description');
+    const atLimit = VALID.replace(
+      '    level: draft\n',
+      `    level: draft\n    description: ${'x'.repeat(DESCRIPTION_MAX_CHARS)}\n`,
+    );
+    expect(loadConfig(atLimit, ENV).accounts[1]?.description).toHaveLength(DESCRIPTION_MAX_CHARS);
   });
 
   it('keeps passwords in a lookup apart from the accounts', () => {

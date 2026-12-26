@@ -125,7 +125,9 @@ describe('send tool list', () => {
     for (const name of SEND_TOOLS) expect(tools.map((t) => t.name)).toContain(name);
     expect(toolOf(tools, 'send').inputSchema.properties?.account).toMatchObject({
       enum: ['c'],
-      description: expect.stringContaining('Account id from list_accounts.') as string,
+      description: expect.stringContaining(
+        'Account id, as list_accounts lists them: c = c@example.org (IMAP, send)',
+      ) as string,
     });
   });
 

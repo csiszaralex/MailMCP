@@ -13,10 +13,24 @@ export interface ToolScope {
   scopedAccountId: string | undefined;
 }
 
+/**
+ * An account as the model reads it (D52): id, address, provider, level and the owner's
+ * description. The account parameters and the server instructions both use it.
+ */
+export function accountSummary(account: Account): string {
+  const kind = account.provider === 'gmail' ? 'Gmail' : 'IMAP';
+  const what = account.description === undefined ? '' : `: ${account.description}`;
+  return `${account.id} = ${account.address} (${kind}, ${account.level})${what}`;
+}
+
 export function accountIdSchema(accounts: readonly Account[]) {
   const [first, ...rest] = accounts.map((a) => a.id);
   if (first === undefined) throw new Error('at least one account is required');
-  return z.enum([first, ...rest]).describe('Account id from list_accounts.');
+  return z
+    .enum([first, ...rest])
+    .describe(
+      `Account id, as list_accounts lists them: ${accounts.map(accountSummary).join('; ')}.`,
+    );
 }
 
 /** The accounts of the scope whose level allows `need` (D15). */

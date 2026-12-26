@@ -18,6 +18,7 @@ function acc(port: number): Account {
     provider: 'imap',
     level: 'send',
     signature: undefined,
+    description: undefined,
     imap: { host: 'mail.example.org', port: 993 },
     smtp: { host: 'smtp.example.org', port },
     mailboxes: {},

@@ -3,7 +3,7 @@ import * as z from 'zod';
 import { McpServer } from '@modelcontextprotocol/server';
 import { parseJsonText } from './boundary.js';
 import { registerReadTools, type ToolDeps } from './tools/read-tools.js';
-import type { ToolScope } from './tools/scope.js';
+import { accountSummary, type ToolScope } from './tools/scope.js';
 import { registerSendTools } from './tools/send-tools.js';
 import { registerWriteTools } from './tools/write-tools.js';
 
@@ -16,9 +16,26 @@ export const SERVER_INFO = packageSchema.parse(
   parseJsonText(readFileSync(new URL('../package.json', import.meta.url), 'utf8')),
 );
 
+/**
+ * What the client hands the model at the start (D52): the accounts of this endpoint, and with
+ * more than one, which to use when the user names none.
+ */
+export function serverInstructions(scope: ToolScope): string {
+  const lines = scope.accounts.map((a) => `- ${accountSummary(a)}`);
+  if (scope.accounts.length === 1) {
+    return ['This endpoint serves one mail account:', ...lines].join('\n');
+  }
+  return [
+    'Mail accounts on this endpoint:',
+    ...lines,
+    'Message, thread and draft ids carry their account, and reply and forward send from the account of the original message.',
+    'When the user names no account and the conversation does not make clear which one they mean, ask before searching one account, drafting or sending.',
+  ].join('\n');
+}
+
 /** Builds a fresh server for one request (createMcpHandler calls this per request). */
 export function buildMcpServer(scope: ToolScope, deps: ToolDeps): McpServer {
-  const server = new McpServer(SERVER_INFO);
+  const server = new McpServer(SERVER_INFO, { instructions: serverInstructions(scope) });
   registerReadTools(server, scope, deps);
   registerWriteTools(server, scope, deps);
   registerSendTools(server, scope, deps);

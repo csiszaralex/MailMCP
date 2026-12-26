@@ -165,7 +165,7 @@ describe('tool calls', () => {
     const client = await connect('b');
     const result = await client.callTool({ name: 'list_accounts', arguments: {} });
     expect(JSON.parse(textOf(result)) as object).toEqual([
-      { id: 'b', address: 'b@example.org', provider: 'imap', level: 'read' },
+      { id: 'b', address: 'b@example.org', provider: 'imap', level: 'read', description: null },
     ]);
   });
 
@@ -655,5 +655,59 @@ describe('Gmail web links (D51)', () => {
       code: 'invalid_argument',
     });
     expect(asked).toEqual([]);
+  });
+});
+
+describe('account descriptions (D52)', () => {
+  const DESCRIBED = [{ ...account('a'), description: 'Bookings and guests' }, account('b')];
+
+  async function describedClient(scopedAccountId?: string): Promise<Client> {
+    const accounts =
+      scopedAccountId === undefined ? DESCRIBED : DESCRIBED.filter((a) => a.id === scopedAccountId);
+    const server = buildMcpServer({ accounts, scopedAccountId }, deps);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(clientTransport);
+    clients.push(client);
+    return client;
+  }
+
+  it('hands the client every account, and with several, when to ask', async () => {
+    expect((await describedClient()).getInstructions()).toBe(
+      [
+        'Mail accounts on this endpoint:',
+        '- a = a@example.org (IMAP, read): Bookings and guests',
+        '- b = b@example.org (IMAP, read)',
+        'Message, thread and draft ids carry their account, and reply and forward send from the account of the original message.',
+        'When the user names no account and the conversation does not make clear which one they mean, ask before searching one account, drafting or sending.',
+      ].join('\n'),
+    );
+  });
+
+  it('names the one account of a per-account endpoint without the rule', async () => {
+    expect((await describedClient('a')).getInstructions()).toBe(
+      'This endpoint serves one mail account:\n- a = a@example.org (IMAP, read): Bookings and guests',
+    );
+  });
+
+  it('describes every account in the account parameter and in list_accounts', async () => {
+    const client = await describedClient();
+    const search = (await client.listTools()).tools.find((t) => t.name === 'search');
+    expect(search?.inputSchema.properties?.account).toMatchObject({
+      description:
+        'Account id, as list_accounts lists them: a = a@example.org (IMAP, read): Bookings and guests; b = b@example.org (IMAP, read).',
+    });
+    const listed = await client.callTool({ name: 'list_accounts', arguments: {} });
+    expect(JSON.parse(textOf(listed)) as object).toEqual([
+      {
+        id: 'a',
+        address: 'a@example.org',
+        provider: 'imap',
+        level: 'read',
+        description: 'Bookings and guests',
+      },
+      { id: 'b', address: 'b@example.org', provider: 'imap', level: 'read', description: null },
+    ]);
   });
 });
