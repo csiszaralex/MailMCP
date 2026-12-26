@@ -103,7 +103,7 @@ export function imapConnectionOptions(
     doSTARTTLS: implicitTls ? undefined : true,
     auth: { user: account.username, pass: password },
     tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' },
-    logger: debug ? protocolDebugLogger('imap', account.id) : false,
+    logger: debug ? protocolDebugLogger('imap', account.key) : false,
     disableAutoIdle: true,
     connectionTimeout: CONNECTION_TIMEOUT_MS,
     socketTimeout: SOCKET_TIMEOUT_MS,
@@ -113,7 +113,7 @@ export function imapConnectionOptions(
 /** The production factory: TLS connections, passwords from the lookup loadConfig built. */
 export function tlsConnector(passwordFor: PasswordLookup, debug: boolean): ImapClientFactory {
   return async (account) => {
-    const client = new ImapFlow(imapConnectionOptions(account, passwordFor(account.id), debug));
+    const client = new ImapFlow(imapConnectionOptions(account, passwordFor(account.key), debug));
     await client.connect();
     return client;
   };

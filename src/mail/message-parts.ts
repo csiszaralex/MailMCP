@@ -150,11 +150,11 @@ export function threadIdFields(account: Account): FetchQueryObject {
 /** The thread id of a message fetched with threadIdFields. */
 export function messageThreadId(account: Account, path: string, msg: FetchMessageObject): string {
   if (account.provider === 'gmail' && msg.threadId !== undefined) {
-    return encodeThreadId({ kind: 'gmail', account: account.id, gmailThreadId: msg.threadId });
+    return encodeThreadId({ kind: 'gmail', account: account.key, gmailThreadId: msg.threadId });
   }
   return encodeThreadId({
     kind: 'references',
-    account: account.id,
+    account: account.key,
     mailbox: path,
     rootMessageId: threadRootId(msg.headers, msg.envelope?.messageId) ?? '',
   });

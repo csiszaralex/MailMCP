@@ -110,11 +110,11 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
   if (allowed.length === 0) return;
   const scoped = scope.scopedAccountId !== undefined;
   const named = accountNamer(scope);
-  const { inScope, requestedAccount, onlyAccount } = scopeHelpers(scope);
+  const { byKey, requestedKey, onlyAccount } = scopeHelpers(scope);
   const writerOf = levelWriter(scope, deps, 'draft');
   const run = toolRunner(deps.log);
   const accountTarget = (requested: string | undefined): LogTarget => ({
-    account: requestedAccount(requested),
+    account: requestedKey(requested),
     id: null,
   });
 
@@ -141,12 +141,12 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
     ctx: ServerContext,
   ) =>
     run('create_draft', accountTarget(args.account), async () => {
-      const writer = writerOf(onlyAccount(args.account));
+      const writer = writerOf(onlyAccount(args.account).key);
       const composition = toComposition(args);
       const replyTo =
         args.replyToMessageId === undefined ? undefined : decodeMessageId(args.replyToMessageId);
       // The reply id must be on this endpoint and of the draft's own account (D15).
-      if (replyTo !== undefined) assertOwnAccount(writer.account, inScope(replyTo.account).id);
+      if (replyTo !== undefined) assertOwnAccount(writer.account, byKey(replyTo.account).key);
       // A reply draft without attachments holds only the original's text, like reply.
       return runHeavyIf(composition.attachments.length > 0, ctx.mcpReq.signal, async () =>
         jsonResult(await writer.createDraft(composition, replyTo)),
@@ -174,7 +174,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
   }) =>
     // The label name stays out of the log.
     run('manage_label', accountTarget(args.account), async () => {
-      const writer = writerOf(onlyAccount(args.account));
+      const writer = writerOf(onlyAccount(args.account).key);
       await writer.manageLabel(labelAction(args));
       return jsonResult({ ok: true });
     });

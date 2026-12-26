@@ -13,12 +13,13 @@ import type { MailWriter } from '../../src/mail/write-types.js';
 import { OUTGOING_ATTACHMENTS_LIMIT_BYTES } from '../../src/mail/compose.js';
 import { encodeMessageId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
+import { accountNamed } from './account-fixture.js';
 import { callWhileHeld } from './heavy-fixture.js';
 
 const SEND_TOOLS = ['forward', 'reply', 'send'];
 
 function acc(id: string, level: AccessLevel): Account {
-  return { id, address: `${id}@example.org`, provider: 'imap', level } as Account;
+  return accountNamed(id, { level });
 }
 
 const ACCOUNTS = [acc('a', 'read'), acc('b', 'draft'), acc('c', 'send')];
@@ -34,7 +35,7 @@ function fakeWriter(account: Account): MailWriter {
   const sent =
     (method: string) =>
     (...args: (object | undefined)[]) => {
-      writerCalls.push({ account: account.id, method, args });
+      writerCalls.push({ account: account.key, method, args });
       return Promise.resolve({
         messageIdHeader: '<m@example.org>',
         to: ['bob@example.org'],
@@ -64,9 +65,9 @@ function fakeWriter(account: Account): MailWriter {
 }
 
 const deps: ToolDeps = {
-  providerFor: (id) =>
-    ({ account: ACCOUNTS.find((a) => a.id === id) }) as Partial<MailProvider> as MailProvider,
-  writerFor: (id) => fakeWriter(ACCOUNTS.find((a) => a.id === id) ?? acc(id, 'read')),
+  providerFor: (key) =>
+    ({ account: ACCOUNTS.find((a) => a.key === key) }) as Partial<MailProvider> as MailProvider,
+  writerFor: (key) => fakeWriter(ACCOUNTS.find((a) => a.key === key) ?? acc(key, 'read')),
   log: (record) => logs.push(record),
 };
 
@@ -277,8 +278,27 @@ describe('send', () => {
       { account: 'c', draftId: idOf('d') },
       scopeOf([...ACCOUNTS, other]),
     );
-    expect(textOf(res)).toBe('invalid_argument: This id belongs to account "d", not "c".');
+    expect(textOf(res)).toBe('invalid_argument: This id does not belong to account "c".');
     expect(writerCalls).toEqual([]);
+  });
+
+  it('works by the key and names the account by its AI id (D54)', async () => {
+    const office: Account = { ...acc('c', 'send'), id: 'office' };
+    const taker: Account = { ...acc('d', 'send'), id: 'c' };
+    const scope = scopeOf([office, taker]);
+    expect(
+      (await call('send', { account: 'office', to: ['x@example.org'] }, scope)).isError,
+    ).toBeFalsy();
+    expect(
+      (await call('send', { account: 'office', draftId: idOf('c') }, scope)).isError,
+    ).toBeFalsy();
+    const refused = await call('send', { account: 'c', draftId: idOf('c') }, scope);
+    expect(textOf(refused)).toBe('invalid_argument: This id does not belong to account "c".');
+    expect(writerCalls.map((c) => [c.account, c.method])).toEqual([
+      ['c', 'send'],
+      ['c', 'sendDraft'],
+    ]);
+    expect(logs.map((l) => l.account)).toEqual(['c', 'c', 'c']);
   });
 
   it('logs the account and draft id but no recipients or subject', async () => {

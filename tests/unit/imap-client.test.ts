@@ -1,22 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { IDLE_CLOSE_MS, imapConnectionOptions, SOCKET_TIMEOUT_MS } from '../../src/imap/client.js';
+import {
+  IDLE_CLOSE_MS,
+  imapConnectionOptions,
+  SOCKET_TIMEOUT_MS,
+  tlsConnector,
+} from '../../src/imap/client.js';
 import type { Account } from '../../src/config/types.js';
+import { testAccount } from './account-fixture.js';
 
 function account(port: number): Account {
-  return {
-    id: 'a',
-    owner: 'alex',
-    address: 'a@example.org',
-    username: 'a@example.org',
-    provider: 'imap',
-    level: 'read',
-    signature: undefined,
-    description: undefined,
-    imap: { host: 'mail.example.org', port },
-    smtp: { host: 'mail.example.org', port: 465 },
-    mailboxes: {},
-  };
+  return testAccount({ imap: { host: 'mail.example.org', port } });
 }
+
+describe('tlsConnector', () => {
+  it('looks the password up by the account key', async () => {
+    const asked: string[] = [];
+    // Throwing after recording ends the call before any connection is opened.
+    const passwordFor = (accountKey: string): string => {
+      asked.push(accountKey);
+      throw new Error('no password');
+    };
+    const account = testAccount({ key: 'k1', id: 'office' });
+    await expect(tlsConnector(passwordFor, false)(account)).rejects.toThrow('no password');
+    expect(asked).toEqual(['k1']);
+  });
+});
 
 describe('imapConnectionOptions', () => {
   it('uses implicit TLS on 993 with certificate verification', () => {

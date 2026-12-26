@@ -59,7 +59,7 @@ export function accountsAllowing(scope: ToolScope, need: AccessLevel): Account[]
 
 export const NO_TARGET: LogTarget = { account: null, id: null };
 
-/** Log label of a message id: its account and the opaque id; nothing for an invalid id. */
+/** Log label of a message id: its account key and the opaque id; nothing for an invalid id. */
 export function messageTarget(messageId: string): LogTarget {
   try {
     return { account: decodeMessageId(messageId).account, id: messageId };
@@ -68,7 +68,7 @@ export function messageTarget(messageId: string): LogTarget {
   }
 }
 
-/** Log label of a thread id; a references thread id embeds a Message-ID header, so only its account. */
+/** Log label of a thread id; a references thread id embeds a Message-ID header, so only its account key. */
 export function threadTarget(threadId: string): LogTarget {
   try {
     const ref = decodeThreadId(threadId);
@@ -79,51 +79,68 @@ export function threadTarget(threadId: string): LogTarget {
 }
 
 export interface ScopeHelpers {
-  /** The scope's account with this id; unknown_account if the endpoint does not offer it. */
-  readonly inScope: (accountId: string) => Account;
-  /** The account a single-account call targets, or null if none was given; never throws, so it is safe as a log label. */
-  readonly requestedAccount: (requested: string | undefined) => string | null;
+  /**
+   * The scope's account with this key, which a message or thread id carries; unknown_account if the
+   * endpoint does not offer it. The error leaves out the key, which is never shown (D54).
+   */
+  readonly byKey: (key: string) => Account;
+  /** The scope's account with this AI id, as the account parameter gives it; else unknown_account. */
+  readonly byId: (id: string) => Account;
+  /** Log label of a single-account call: the key of its account, or null if there is none; never throws. */
+  readonly requestedKey: (requested: string | undefined) => string | null;
   /** The account a single-account call targets; invalid_argument if none was given. */
-  readonly onlyAccount: (requested: string | undefined) => string;
+  readonly onlyAccount: (requested: string | undefined) => Account;
 }
 
 export function scopeHelpers(scope: ToolScope): ScopeHelpers {
-  const requestedAccount = (requested: string | undefined): string | null =>
-    scope.scopedAccountId ?? requested ?? null;
+  const targetId = (requested: string | undefined): string | undefined =>
+    scope.scopedAccountId ?? requested;
+  const byId = (id: string): Account => {
+    const found = scope.accounts.find((a) => a.id === id);
+    if (found === undefined) {
+      throw new MailError('unknown_account', `Account "${id}" is not available on this endpoint.`);
+    }
+    return found;
+  };
   return {
-    inScope: (accountId) => {
-      const found = scope.accounts.find((a) => a.id === accountId);
+    byKey: (key) => {
+      const found = scope.accounts.find((a) => a.key === key);
       if (found === undefined) {
         throw new MailError(
           'unknown_account',
-          `Account "${accountId}" is not available on this endpoint.`,
+          'This id belongs to an account that is not available on this endpoint.',
         );
       }
       return found;
     },
-    requestedAccount,
+    byId,
+    requestedKey: (requested) => {
+      const id = targetId(requested);
+      return scope.accounts.find((a) => a.id === id)?.key ?? null;
+    },
     onlyAccount: (requested) => {
-      const id = requestedAccount(requested);
-      if (id === null)
+      const id = targetId(requested);
+      if (id === undefined) {
         throw new MailError('invalid_argument', 'The account parameter is required.');
-      return id;
+      }
+      return byId(id);
     },
   };
 }
 
 /**
- * The writer of an account for a tool that needs `need`: the endpoint scope first (unknown_account),
- * then the level (not_permitted), then the writer.
+ * The writer of an account, by its key, for a tool that needs `need`: the endpoint scope first
+ * (unknown_account), then the level (not_permitted), then the writer.
  */
 export function levelWriter(
   scope: ToolScope,
   deps: ToolDeps,
   need: AccessLevel,
-): (accountId: string) => MailWriter {
-  const { inScope } = scopeHelpers(scope);
-  return (accountId) => {
-    const account = inScope(accountId);
+): (accountKey: string) => MailWriter {
+  const { byKey } = scopeHelpers(scope);
+  return (accountKey) => {
+    const account = byKey(accountKey);
     assertLevel(account, need);
-    return deps.writerFor(account.id);
+    return deps.writerFor(account.key);
   };
 }

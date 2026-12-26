@@ -141,7 +141,7 @@ export class ImapMailProvider implements MailProvider {
         );
         if (msg === false || msg.threadId === undefined) return null;
         return {
-          ref: { account: this.account.id, mailbox: path, uidValidity, uid },
+          ref: { account: this.account.key, mailbox: path, uidValidity, uid },
           gmailThreadId: msg.threadId,
         };
       });
@@ -324,7 +324,7 @@ export class ImapMailProvider implements MailProvider {
 
   #summary(path: string, uidValidity: string, msg: FetchMessageObject): MessageSummary {
     return {
-      id: encodeMessageId({ account: this.account.id, mailbox: path, uidValidity, uid: msg.uid }),
+      id: encodeMessageId({ account: this.account.key, mailbox: path, uidValidity, uid: msg.uid }),
       threadId: messageThreadId(this.account, path, msg),
       account: this.account.id,
       mailbox: path,

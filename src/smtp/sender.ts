@@ -46,7 +46,7 @@ export function smtpTransportOptions(
     disableFileAccess: true,
     disableUrlAccess: true,
     ...(debug
-      ? { logger: protocolDebugLogger('smtp', account.id), debug: true }
+      ? { logger: protocolDebugLogger('smtp', account.key), debug: true }
       : { logger: false }),
   };
 }
@@ -55,7 +55,7 @@ export function smtpTransportOptions(
 export function tlsSmtpSender(passwordFor: PasswordLookup, debug: boolean): SmtpSend {
   return async (account, raw, envelope) => {
     const transport = createTransport(
-      smtpTransportOptions(account, passwordFor(account.id), debug),
+      smtpTransportOptions(account, passwordFor(account.key), debug),
     );
     try {
       const info = await transport.sendMail({

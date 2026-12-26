@@ -16,22 +16,13 @@ import {
 } from '../../src/mail/imap-provider.js';
 import { ImapPool } from '../../src/imap/pool.js';
 import type { ImapClient } from '../../src/imap/client.js';
-import type { Account } from '../../src/config/types.js';
 import { BODY_TEXT_LIMIT_BYTES, RAW_LIMIT_BYTES } from '../../src/mail/body.js';
+import { decodeMessageId, decodeThreadId } from '../../src/ids.js';
+import { accountNamed, testAccount } from './account-fixture.js';
 
-const ACCOUNT: Account = {
-  id: 'work',
-  owner: 'alex',
-  address: 'info@example.org',
-  username: 'info@example.org',
-  provider: 'imap',
-  level: 'read',
-  signature: undefined,
-  description: undefined,
-  imap: { host: 'mail.example.org', port: 993 },
-  smtp: { host: 'mail.example.org', port: 465 },
-  mailboxes: {},
-};
+const ACCOUNT = accountNamed('work');
+/** An account the owner renamed: its key is not its AI id (D54). */
+const RENAMED = testAccount({ key: 'k1', id: 'office' });
 
 /** A mail with a short text part and a 30 MB attachment. */
 const STRUCTURE: MessageStructureObject = {
@@ -108,8 +99,8 @@ function fakeServer(
   return { client, fetchQueries, downloads, downloadOptions };
 }
 
-function providerFor(fake: Fake): ImapMailProvider {
-  return new ImapMailProvider(ACCOUNT, new ImapPool(() => Promise.resolve(fake.client)));
+function providerFor(fake: Fake, account = ACCOUNT): ImapMailProvider {
+  return new ImapMailProvider(account, new ImapPool(() => Promise.resolve(fake.client)));
 }
 
 const REF = { account: 'work', mailbox: 'INBOX', uidValidity: '9', uid: 4 };
@@ -130,6 +121,35 @@ describe('ImapMailProvider message metadata', () => {
     const detail = await providerFor(fake).getMessage(REF, 'metadata');
     expect(detail.from).toEqual([bob]);
     expect(detail.replyTo).toEqual([]);
+  });
+});
+
+describe('ImapMailProvider account key and AI id (D54)', () => {
+  it('puts the key into ids and the AI id into the account field', async () => {
+    const provider = providerFor(fakeServer([4]), {
+      ...RENAMED,
+      mailboxes: { drafts: 'Drafts' },
+    });
+    const found = (await provider.search('', 0, 20)).messages;
+    const drafts = (await provider.listDrafts(0, 20)).messages;
+    expect([found.length, drafts.length]).toEqual([1, 1]);
+    for (const m of [...found, ...drafts]) {
+      expect(m.account).toBe('office');
+      expect(decodeMessageId(m.id).account).toBe('k1');
+      expect(decodeThreadId(m.threadId).account).toBe('k1');
+    }
+  });
+
+  it('takes ids by the key and names the account by its AI id when refusing one', async () => {
+    const provider = providerFor(fakeServer([4]), RENAMED);
+    const detail = await provider.getMessage({ ...REF, account: 'k1' }, 'metadata');
+    expect(detail.account).toBe('office');
+    await expect(
+      provider.getMessage({ ...REF, account: 'office' }, 'metadata'),
+    ).rejects.toMatchObject({
+      code: 'invalid_argument',
+      message: 'This id does not belong to account "office".',
+    });
   });
 });
 

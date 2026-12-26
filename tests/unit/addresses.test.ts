@@ -2,21 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { Account } from '../../src/config/types.js';
 import { addressKey, isOwnAddress, replyRecipients } from '../../src/mail/addresses.js';
 import type { Address } from '../../src/mail/types.js';
+import { testAccount } from './account-fixture.js';
 
 function account(address: string, provider: Account['provider']): Account {
-  return {
-    id: 'acc',
-    owner: 'alex',
-    address,
-    username: address,
-    provider,
-    level: 'send',
-    signature: undefined,
-    description: undefined,
-    imap: { host: 'imap.example.org', port: 993 },
-    smtp: { host: 'smtp.example.org', port: 465 },
-    mailboxes: {},
-  };
+  return testAccount({ address, username: address, provider });
 }
 
 function addr(address: string, name = ''): Address {

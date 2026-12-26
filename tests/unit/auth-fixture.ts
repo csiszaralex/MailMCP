@@ -11,6 +11,7 @@ import type { HttpErrorRecord } from '../../src/log.js';
 import type { MailProvider } from '../../src/mail/types.js';
 import type { ToolDeps } from '../../src/server.js';
 import { Store } from '../../src/store/store.js';
+import { accountNamed } from './account-fixture.js';
 
 /** The app under test: createApp with the real auth modules on an in-memory store. */
 
@@ -36,14 +37,11 @@ const CLAUDE_CODE_DOC = {
   token_endpoint_auth_method: 'none',
 };
 
-export const ACCOUNTS = [
-  { id: 'a', address: 'a@example.org', provider: 'imap', level: 'read' },
-  { id: 'b', address: 'b@example.org', provider: 'imap', level: 'read' },
-] as Account[];
+export const ACCOUNTS: readonly Account[] = [accountNamed('a'), accountNamed('b')];
 
 const readOnlyDeps: ToolDeps = {
-  providerFor: (id) =>
-    ({ account: ACCOUNTS.find((a) => a.id === id) }) as Partial<MailProvider> as MailProvider,
+  providerFor: (key) =>
+    ({ account: ACCOUNTS.find((a) => a.key === key) }) as Partial<MailProvider> as MailProvider,
   writerFor: () => {
     throw new Error('every account is read-only, so no write tool asks for a writer');
   },

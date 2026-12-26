@@ -3,6 +3,7 @@ import { createTransport } from 'nodemailer';
 import type { Account, MailboxOverrides } from '../../src/config/types.js';
 import type { ImapClientFactory } from '../../src/imap/client.js';
 import type { SmtpSend } from '../../src/smtp/sender.js';
+import { accountNamed } from '../unit/account-fixture.js';
 
 /**
  * The client side of the GreenMail test server, without testcontainers: the attachment memory
@@ -25,26 +26,19 @@ export const WRITE_MAILBOXES = {
   archive: 'Archive',
 } satisfies MailboxOverrides;
 
-function testAccount(
+function userAccount(
   id: string,
   user: string,
   host: string,
   imapPort: number,
   smtpPort: number,
 ): Account {
-  return {
-    id,
-    owner: 'alex',
+  return accountNamed(id, {
     address: `${user}@example.com`,
     username: user,
-    provider: 'imap',
-    level: 'read',
-    signature: undefined,
-    description: undefined,
     imap: { host, port: imapPort },
     smtp: { host, port: smtpPort },
-    mailboxes: {},
-  };
+  });
 }
 
 /** The two GreenMail users as accounts: alice (id "test") and bob (id "bob"). */
@@ -54,8 +48,8 @@ export function greenMailAccounts(
   smtpPort: number,
 ): { account: Account; bob: Account } {
   return {
-    account: testAccount('test', 'alice', host, imapPort, smtpPort),
-    bob: testAccount('bob', 'bob', host, imapPort, smtpPort),
+    account: userAccount('test', 'alice', host, imapPort, smtpPort),
+    bob: userAccount('bob', 'bob', host, imapPort, smtpPort),
   };
 }
 

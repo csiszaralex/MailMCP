@@ -9,6 +9,7 @@ export interface Address {
 export interface MessageSummary {
   id: string;
   threadId: string;
+  /** Account.id, which the model reads; the ids above carry Account.key (D54). */
   account: string;
   mailbox: string;
   /** ISO 8601, from the Date header or else the server's internal date. */

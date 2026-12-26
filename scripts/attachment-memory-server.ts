@@ -44,18 +44,18 @@ const accounts = [account, bob].map((a) => ({
 }));
 // One pool for every account, as in main.ts: one IMAP connection per account.
 const pool = new ImapPool(connectAs(GREENMAIL_PASSWORD));
-const providers = new Map(accounts.map((a) => [a.id, new ImapMailProvider(a, pool)]));
+const providers = new Map(accounts.map((a) => [a.key, new ImapMailProvider(a, pool)]));
 const writers = new Map(
-  [...providers].map(([id, p]) => [id, new ImapMailWriter(p.account, pool, p, plainSmtpSend)]),
+  [...providers].map(([key, p]) => [key, new ImapMailWriter(p.account, pool, p, plainSmtpSend)]),
 );
-function lookup<T>(map: Map<string, T>, id: string): T {
-  const found = map.get(id);
-  if (found === undefined) throw new MailError('unknown_account', `Unknown account "${id}".`);
+function lookup<T>(map: Map<string, T>, key: string): T {
+  const found = map.get(key);
+  if (found === undefined) throw new MailError('unknown_account', 'Unknown account.');
   return found;
 }
 const deps: ToolDeps = {
-  providerFor: (id) => lookup(providers, id),
-  writerFor: (id) => lookup(writers, id),
+  providerFor: (key) => lookup(providers, key),
+  writerFor: (key) => lookup(writers, key),
   log: stderrLogger,
 };
 

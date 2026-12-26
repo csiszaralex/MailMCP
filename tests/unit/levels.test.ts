@@ -1,20 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { assertLevel, levelAllows } from '../../src/config/levels.js';
-import type { Account } from '../../src/config/types.js';
+import { testAccount } from './account-fixture.js';
 
-const account: Account = {
-  id: 'personal',
-  owner: 'alex',
-  address: 'personal@example.com',
-  username: 'personal@example.com',
-  provider: 'gmail',
-  level: 'send',
-  signature: undefined,
-  description: undefined,
-  imap: { host: 'imap.example.com', port: 993 },
-  smtp: { host: 'smtp.example.com', port: 465 },
-  mailboxes: {},
-};
+const account = testAccount({ key: 'k1', id: 'personal', level: 'send' });
 
 describe('levelAllows', () => {
   it('orders read < draft < send', () => {

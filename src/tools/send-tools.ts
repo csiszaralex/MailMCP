@@ -47,7 +47,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
   if (allowed.length === 0) return;
   const scoped = scope.scopedAccountId !== undefined;
   const named = accountNamer(scope);
-  const { inScope, requestedAccount } = scopeHelpers(scope);
+  const { byId, requestedKey, onlyAccount } = scopeHelpers(scope);
   const writerOf = levelWriter(scope, deps, 'send');
   const run = toolRunner(deps.log);
 
@@ -73,11 +73,11 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
     run(
       'send',
       args.draftId === undefined
-        ? { account: requestedAccount(args.account), id: null }
+        ? { account: requestedKey(args.account), id: null }
         : messageTarget(args.draftId),
       async () => {
         // The chosen account (if any) is checked first, like any other id of an endpoint.
-        const chosen = args.account === undefined ? undefined : inScope(args.account);
+        const chosen = args.account === undefined ? undefined : byId(args.account);
         if (args.draftId !== undefined) {
           const hasContent =
             args.to.length > 0 ||
@@ -106,11 +106,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
             'Give at least one recipient (to, cc or bcc), or a draftId.',
           );
         }
-        const accountId = chosen?.id ?? scope.scopedAccountId;
-        if (accountId === undefined) {
-          throw new MailError('invalid_argument', 'The account parameter is required.');
-        }
-        const writer = writerOf(accountId);
+        const writer = writerOf(onlyAccount(args.account).key);
         return runHeavyIf(args.attachments.length > 0, ctx.mcpReq.signal, async () =>
           jsonResult(await writer.send(toComposition(args))),
         );

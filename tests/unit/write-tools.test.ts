@@ -13,6 +13,7 @@ import type { MailWriter } from '../../src/mail/write-types.js';
 import { OUTGOING_ATTACHMENTS_LIMIT_BYTES } from '../../src/mail/compose.js';
 import { encodeMessageId, encodeThreadId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
+import { accountNamed } from './account-fixture.js';
 import { callWhileHeld } from './heavy-fixture.js';
 import { scopeHelpers } from '../../src/tools/scope.js';
 
@@ -29,7 +30,7 @@ const WRITE_TOOLS = [
 ];
 
 function acc(id: string, level: AccessLevel): Account {
-  return { id, address: `${id}@example.org`, provider: 'imap', level } as Account;
+  return accountNamed(id, { level });
 }
 
 const ACCOUNTS = [acc('a', 'read'), acc('b', 'draft'), acc('c', 'send')];
@@ -45,8 +46,8 @@ function fakeWriter(account: Account): MailWriter {
   const record =
     (method: string) =>
     (...args: (object | undefined)[]) => {
-      writerCalls.push({ account: account.id, method, args });
-      return Promise.resolve({ draftId: idOf(account.id, 2), threadId: 't', warnings: [] });
+      writerCalls.push({ account: account.key, method, args });
+      return Promise.resolve({ draftId: idOf(account.key, 2), threadId: 't', warnings: [] });
     };
   const reject = () => Promise.reject(new Error('send tools are not part of this test'));
   return {
@@ -54,31 +55,31 @@ function fakeWriter(account: Account): MailWriter {
     createDraft: record('createDraft'),
     updateDraft: record('updateDraft'),
     deleteDraft: () => {
-      writerCalls.push({ account: account.id, method: 'deleteDraft', args: [] });
-      return Promise.resolve({ messageIds: [idOf(account.id, 9)], warnings: [] });
+      writerCalls.push({ account: account.key, method: 'deleteDraft', args: [] });
+      return Promise.resolve({ messageIds: [idOf(account.key, 9)], warnings: [] });
     },
     updateLabels: (...args) => {
-      writerCalls.push({ account: account.id, method: 'updateLabels', args });
+      writerCalls.push({ account: account.key, method: 'updateLabels', args });
       return Promise.resolve({ messageIds: [], warnings: [] });
     },
     manageLabel: (...args) => {
-      writerCalls.push({ account: account.id, method: 'manageLabel', args });
+      writerCalls.push({ account: account.key, method: 'manageLabel', args });
       return Promise.resolve();
     },
     trash: (...args) => {
-      writerCalls.push({ account: account.id, method: 'trash', args });
+      writerCalls.push({ account: account.key, method: 'trash', args });
       return Promise.resolve({ messageIds: [], warnings: [] });
     },
     untrash: (...args) => {
-      writerCalls.push({ account: account.id, method: 'untrash', args });
+      writerCalls.push({ account: account.key, method: 'untrash', args });
       return Promise.resolve({ messageIds: [], warnings: [] });
     },
     markSpam: (...args) => {
-      writerCalls.push({ account: account.id, method: 'markSpam', args });
+      writerCalls.push({ account: account.key, method: 'markSpam', args });
       return Promise.resolve({ messageIds: [], warnings: [] });
     },
     unmarkSpam: (...args) => {
-      writerCalls.push({ account: account.id, method: 'unmarkSpam', args });
+      writerCalls.push({ account: account.key, method: 'unmarkSpam', args });
       return Promise.resolve({ messageIds: [], warnings: [] });
     },
     send: reject,
@@ -88,10 +89,9 @@ function fakeWriter(account: Account): MailWriter {
   };
 }
 
-const deps: ToolDeps = {
-  providerFor: (id) =>
-    ({ account: ACCOUNTS.find((a) => a.id === id) }) as Partial<MailProvider> as MailProvider,
-  writerFor: (id) => fakeWriter(ACCOUNTS.find((a) => a.id === id) ?? acc(id, 'read')),
+const deps: Omit<ToolDeps, 'writerFor'> = {
+  providerFor: (key) =>
+    ({ account: ACCOUNTS.find((a) => a.key === key) }) as Partial<MailProvider> as MailProvider,
   log: (record) => logs.push(record),
 };
 
@@ -102,7 +102,11 @@ function scopeOf(accounts: Account[], scopedAccountId?: string): ToolScope {
 }
 
 async function connect(scope: ToolScope = scopeOf(ACCOUNTS)): Promise<Client> {
-  const server = buildMcpServer(scope, deps);
+  // The writers hold the scope's own account objects, as in main.ts.
+  const server = buildMcpServer(scope, {
+    ...deps,
+    writerFor: (key) => fakeWriter(scope.accounts.find((a) => a.key === key) ?? acc(key, 'read')),
+  });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: 'test', version: '0.0.0' });
@@ -330,7 +334,7 @@ describe('write tool calls', () => {
   it('refuses a reply to a message of another account', async () => {
     const ofC = encodeMessageId({ account: 'c', mailbox: 'INBOX', uidValidity: '1', uid: 5 });
     const foreign = await call('create_draft', { account: 'b', replyToMessageId: ofC });
-    expect(textOf(foreign)).toBe('invalid_argument: This id belongs to account "c", not "b".');
+    expect(textOf(foreign)).toBe('invalid_argument: This id does not belong to account "b".');
     const ofA = encodeMessageId({ account: 'a', mailbox: 'INBOX', uidValidity: '1', uid: 5 });
     const outOfScope = await call(
       'create_draft',
@@ -338,9 +342,27 @@ describe('write tool calls', () => {
       scopeOf([acc('b', 'draft')], 'b'),
     );
     expect(textOf(outOfScope)).toBe(
-      'unknown_account: Account "a" is not available on this endpoint.',
+      'unknown_account: This id belongs to an account that is not available on this endpoint.',
     );
     expect(writerCalls).toEqual([]);
+  });
+
+  it('works by the key and names the account by its AI id (D54)', async () => {
+    const office: Account = { ...acc('b', 'draft'), id: 'office' };
+    const taker: Account = { ...acc('c', 'draft'), id: 'b' };
+    const scope = scopeOf([office, taker]);
+    const reply = { account: 'office', replyToMessageId: idOf('b') };
+    expect((await call('create_draft', reply, scope)).isError).toBeFalsy();
+    const refused = await call('create_draft', { ...reply, account: 'b' }, scope);
+    expect(textOf(refused)).toBe('invalid_argument: This id does not belong to account "b".');
+    await call('manage_label', { account: 'b', action: 'create', name: 'X' }, scope);
+    await call('trash', { messageId: idOf('b') }, scope);
+    expect(writerCalls.map((c) => [c.account, c.method])).toEqual([
+      ['b', 'createDraft'],
+      ['c', 'manageLabel'],
+      ['b', 'trash'],
+    ]);
+    expect(logs.map((l) => l.account)).toEqual(['b', 'c', 'c', 'b']);
   });
 
   it('rejects an invalid address or base64 content before the writer', async () => {
@@ -412,7 +434,7 @@ describe('write tool calls', () => {
 
   it('reports a missing account as invalid_argument', () => {
     // The tool schemas require the account on the all-accounts endpoint; onlyAccount is the backstop.
-    const call = (): string => scopeHelpers(scopeOf(ACCOUNTS)).onlyAccount(undefined);
+    const call = (): Account => scopeHelpers(scopeOf(ACCOUNTS)).onlyAccount(undefined);
     expect(call).toThrow(expect.objectContaining({ code: 'invalid_argument' }));
     expect(call).toThrow('The account parameter is required.');
   });

@@ -2,18 +2,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { buildMcpServer, type ToolDeps } from '../../src/server.js';
 import type { Account } from '../../src/config/types.js';
+import { accountNamed } from './account-fixture.js';
 
 // claude.ai ties "Always allow" to the tool name, its description and the descriptions of its
 // top-level parameters (D75), so a change to any of these texts has to be intentional.
 
-const FIRST = {
-  id: 'a',
-  address: 'a@example.org',
-  provider: 'imap',
-  level: 'send',
-  description: 'Bookings and guests',
-} as Account;
-const SECOND = { id: 'b', address: 'b@example.org', provider: 'imap', level: 'send' } as Account;
+const FIRST = accountNamed('a', { level: 'send', description: 'Bookings and guests' });
+const SECOND = accountNamed('b', { level: 'send' });
 
 /** Listing the tools reaches neither the mail layer nor the log. */
 const unused = (): never => {

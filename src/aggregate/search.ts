@@ -3,6 +3,7 @@ import { decodeCursor, encodeCursor } from '../ids.js';
 import type { MailProvider, MessageSummary } from '../mail/types.js';
 
 export interface AccountError {
+  /** Account.id, which the model reads. */
   account: string;
   code: ClientErrorCode;
   /** Client-safe: a MailError message, otherwise the generic internal error text. */
@@ -21,7 +22,8 @@ function newer(a: MessageSummary, b: MessageSummary): boolean {
 }
 
 interface Lane {
-  id: string;
+  /** Account.key, which the page token also uses. */
+  key: string;
   messages: MessageSummary[];
   taken: number;
 }
@@ -56,32 +58,33 @@ export async function searchAccounts(
   pageToken: string | undefined,
 ): Promise<AggregateResult> {
   const offsets = pageToken === undefined ? {} : decodeCursor(pageToken);
-  const startOf = (id: string): number => offsets[id] ?? 0;
+  const startOf = (key: string): number => offsets[key] ?? 0;
 
   const settled = await Promise.allSettled(
-    providers.map((p) => p.search(query, startOf(p.account.id), pageSize)),
+    providers.map((p) => p.search(query, startOf(p.account.key), pageSize)),
   );
 
   const errors: AccountError[] = [];
   const totals = new Map<string, number>();
   const lanes: Lane[] = [];
   settled.forEach((outcome, index) => {
-    const id = providers[index]?.account.id ?? '';
+    const account = providers[index]?.account;
+    if (account === undefined) return;
     if (outcome.status === 'fulfilled') {
-      totals.set(id, outcome.value.total);
-      lanes.push({ id, messages: outcome.value.messages, taken: 0 });
+      totals.set(account.key, outcome.value.total);
+      lanes.push({ key: account.key, messages: outcome.value.messages, taken: 0 });
     } else {
       const reason = outcome.reason instanceof MailError ? outcome.reason : undefined;
-      errors.push({ account: id, ...clientError(reason) });
+      errors.push({ account: account.id, ...clientError(reason) });
     }
   });
 
   const messages = mergeHeads(lanes, pageSize);
   const next: Record<string, number> = {};
   for (const provider of providers) {
-    const id = provider.account.id;
-    next[id] = startOf(id) + (lanes.find((lane) => lane.id === id)?.taken ?? 0);
+    const { key } = provider.account;
+    next[key] = startOf(key) + (lanes.find((lane) => lane.key === key)?.taken ?? 0);
   }
-  const more = [...totals].some(([id, total]) => (next[id] ?? 0) < total);
+  const more = [...totals].some(([key, total]) => (next[key] ?? 0) < total);
   return { messages, nextPageToken: more ? encodeCursor(next) : null, errors };
 }

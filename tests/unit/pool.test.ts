@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_BACKOFF_MS, ImapPool } from '../../src/imap/pool.js';
 import { IDLE_CLOSE_MS, type ImapClient } from '../../src/imap/client.js';
-import type { Account } from '../../src/config/types.js';
 import { MailError } from '../../src/errors.js';
 import type { ConnectionErrorRecord } from '../../src/log.js';
+import { testAccount } from './account-fixture.js';
 
-const ACCOUNT = { id: 'a', imap: { host: 'h', port: 993 } } as Account;
+const ACCOUNT = testAccount({ key: 'k1', id: 'office', imap: { host: 'h', port: 993 } });
 
 interface FakeClient {
   client: ImapClient;
@@ -139,7 +139,7 @@ describe('ImapPool', () => {
     expect(records).toEqual([
       {
         event: 'connection_error',
-        account: 'a',
+        account: 'k1',
         error: {
           name: 'Error',
           code: 'ECONNRESET',
@@ -175,7 +175,10 @@ describe('ImapPool', () => {
     const pool = new ImapPool(connect, 60_000);
     const failure = pool.use(ACCOUNT, () => Promise.resolve());
     await expect(failure).rejects.toBeInstanceOf(MailError);
-    await expect(failure).rejects.toMatchObject({ code: 'connection_failed' });
+    await expect(failure).rejects.toMatchObject({
+      code: 'connection_failed',
+      message: 'IMAP connection to h failed for account "office": connect ECONNREFUSED',
+    });
     await pool.use(ACCOUNT, () => Promise.resolve());
     expect(connect).toHaveBeenCalledTimes(2);
   });
@@ -197,6 +200,7 @@ describe('ImapPool', () => {
     });
     const blocked = pool.use(ACCOUNT, () => Promise.resolve());
     await expect(blocked).rejects.toMatchObject({ code: 'connection_failed' });
+    await expect(blocked).rejects.toThrow('rejected the login for account "office"');
     await expect(blocked).rejects.toThrow('app password');
     expect(connect).toHaveBeenCalledTimes(1);
 

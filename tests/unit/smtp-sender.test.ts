@@ -8,21 +8,10 @@ import {
 } from '../../src/smtp/sender.js';
 import { MailError } from '../../src/errors.js';
 import type { Account } from '../../src/config/types.js';
+import { testAccount } from './account-fixture.js';
 
 function acc(port: number): Account {
-  return {
-    id: 'a',
-    owner: 'alex',
-    address: 'a@example.org',
-    username: 'a@example.org',
-    provider: 'imap',
-    level: 'send',
-    signature: undefined,
-    description: undefined,
-    imap: { host: 'mail.example.org', port: 993 },
-    smtp: { host: 'smtp.example.org', port },
-    mailboxes: {},
-  };
+  return testAccount({ smtp: { host: 'smtp.example.org', port } });
 }
 
 describe('smtpTransportOptions', () => {
@@ -67,7 +56,12 @@ describe('smtpTransportOptions', () => {
 describe('tlsSmtpSender', () => {
   it('reports a failure without the server text, which may hold addresses', async () => {
     // Port 1 on localhost is closed: the connection fails before any server text exists.
-    const account: Account = { ...acc(465), smtp: { host: '127.0.0.1', port: 1 } };
+    const account: Account = {
+      ...acc(465),
+      key: 'k1',
+      id: 'office',
+      smtp: { host: '127.0.0.1', port: 1 },
+    };
     const send = tlsSmtpSender(() => 'pw', false);
     let err: Error | undefined;
     try {
@@ -79,9 +73,27 @@ describe('tlsSmtpSender', () => {
     expect(err).toMatchObject({ code: 'send_failed' });
     const message = err?.message ?? '';
     expect(message).toContain('127.0.0.1');
-    expect(message).toContain('account a');
+    expect(message).toContain('account office');
+    expect(message).not.toContain('k1');
     expect(message).not.toContain('b@example.org');
     expect(err?.cause).toBeInstanceOf(Error);
+  });
+
+  it('looks the password up by the account key', async () => {
+    const asked: string[] = [];
+    // Throwing after recording ends the call before any connection is opened.
+    const passwordFor = (accountKey: string): string => {
+      asked.push(accountKey);
+      throw new Error('no password');
+    };
+    const account = testAccount({ key: 'k1', id: 'office' });
+    await expect(
+      tlsSmtpSender(passwordFor, false)(account, Buffer.from('x'), {
+        from: 'a@example.org',
+        to: [],
+      }),
+    ).rejects.toThrow('no password');
+    expect(asked).toEqual(['k1']);
   });
 });
 
