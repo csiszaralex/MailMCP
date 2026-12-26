@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { FetchMessageObject, MessageStructureObject } from 'imapflow';
+import type { MessageStructureObject } from 'imapflow';
 import {
   collectAttachmentParts,
   collectAttachments,
@@ -66,7 +66,7 @@ describe('messageDate', () => {
     expect(messageDate({ ...base, internalDate: '2026-11-11T09:00:00Z' })).toBe(
       '2026-11-11T09:00:00.000Z',
     );
-    expect(messageDate(base as FetchMessageObject)).toBeNull();
+    expect(messageDate(base)).toBeNull();
   });
 });
 
