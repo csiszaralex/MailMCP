@@ -191,8 +191,8 @@ importers:
         specifier: ^3.15.9
         version: 3.15.9
       nodemailer:
-        specifier: 10.6.1
-        version: 10.6.1
+        specifier: 11.1.0
+        version: 11.1.0
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -1385,10 +1385,6 @@ packages:
 
   natural-compare@1.4.0:
     resolution: {integrity: sha512-OWND8ei3VtNC9h7V60qff3SVobHr996CTwgxubgyQYEpg290h9J0buyECNNJexkFm5sOajh5G116RYA1c8ZMSw==}
-
-  nodemailer@10.6.1:
-    resolution: {integrity: sha512-d7kfFfS/tR4Aca+SBvRaQ+MXKNv7d2JiRe5TxaRcFT/kYMh4GGPnW9aKksTIEvyEbA7d/7HYWE4YPDEHxzJj/g==}
-    engines: {node: '>=20.0.0'}
 
   nodemailer@11.1.0:
     resolution: {integrity: sha512-Bg69Z1Pb+k6fYoeoyJsNLmRWflW+sINpDq8+Ad5QDyEOT32qk/NpH6elDIqkrcEe7PHLrlRN+RJZp6z0nDFN0w==}
@@ -2864,8 +2860,6 @@ snapshots:
   nanoid@3.3.20: {}
 
   natural-compare@1.4.0: {}
-
-  nodemailer@10.6.1: {}
 
   nodemailer@11.1.0: {}
 
