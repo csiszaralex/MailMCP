@@ -22,6 +22,8 @@ https://mailmcp.example.com/mcp
 
 Az első használatkor a szerver bejelentkező oldala nyílik meg (jelszó és TOTP).
 
+A `/mcp` cím minden fiókot egy connectorban ad, közös engedélyekkel. Ha fiókonként más engedély kell (például a személyes fióknál mindig kérdezzen, a cégesnél a piszkozatot engedje), adj hozzá fiókonként egy connectort a `https://mailmcp.example.com/mcp/<fiók-id>` címmel és beszédes névvel, például „MailMCP Personal”. Az engedélyeket a connector oldalán, eszközönként lehet beállítani. Minden connector külön bejelentkezést kér.
+
 Soha ne lépj be olyan bejelentkező oldalon, amelyet nem te nyitottál meg a Claude-ból: egy idegen link a saját programjának kérhet így hozzáférést.
 
 ### Claude Code, egy mappához egy fiók

@@ -33,6 +33,23 @@ export function accountIdSchema(accounts: readonly Account[]) {
     );
 }
 
+/**
+ * On a per-account endpoint, puts the account into a tool's title and description (D53): a client
+ * that has one connector per account lists the same tools for each, and asks for permission by
+ * tool. The shared endpoint names the accounts in the account parameters, so its texts stay.
+ */
+export function accountNamer(
+  scope: ToolScope,
+): <T extends { title: string; description: string }>(config: T) => T {
+  const account = scope.accounts.find((a) => a.id === scope.scopedAccountId);
+  if (account === undefined) return (config) => config;
+  return (config) => ({
+    ...config,
+    title: `${config.title} (${account.id})`,
+    description: `Mail account: ${account.id} (${account.address}). ${config.description}`,
+  });
+}
+
 /** The accounts of the scope whose level allows `need` (D15). */
 export function accountsAllowing(scope: ToolScope, need: AccessLevel): Account[] {
   return scope.accounts.filter((a) => levelAllows(a.level, need));

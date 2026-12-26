@@ -19,6 +19,7 @@ import type { ToolDeps } from './read-tools.js';
 import { jsonResult, toolRunner, UNTRUSTED_NOTE } from './result.js';
 import {
   accountIdSchema,
+  accountNamer,
   accountsAllowing,
   levelWriter,
   messageTarget,
@@ -108,6 +109,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
   const allowed = accountsAllowing(scope, 'draft');
   if (allowed.length === 0) return;
   const scoped = scope.scopedAccountId !== undefined;
+  const named = accountNamer(scope);
   const { inScope, requestedAccount, onlyAccount } = scopeHelpers(scope);
   const writerOf = levelWriter(scope, deps, 'draft');
   const run = toolRunner(deps.log);
@@ -126,11 +128,11 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
         'Message to reply to: the draft quotes it, threads with it and, without recipients, takes them from it.',
       ),
   };
-  const createDraftMeta = {
+  const createDraftMeta = named({
     title: 'Create a draft',
     description: `Saves a new draft in the Drafts mailbox; nothing is sent. Returns its draftId and threadId. ${UNTRUSTED_NOTE}`,
     annotations: WRITE,
-  };
+  });
   const handleCreateDraft = (
     args: CompositionInput & {
       replyToMessageId?: string | undefined;
@@ -159,11 +161,11 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
       .describe('Gmail label name, or folder path on other accounts, as list_labels shows it.'),
     newName: z.string().min(1).optional().describe('The new name; required for rename.'),
   };
-  const labelMeta = {
+  const labelMeta = named({
     title: 'Create, rename or delete a label',
     description: `Creates, renames or deletes a Gmail label or, on other accounts, a folder. INBOX and special folders (Sent, Trash...) cannot be renamed or deleted. A label or folder can only be deleted when no message is in it (on Gmail, first remove the label from its messages with update_labels). ${UNTRUSTED_NOTE}`,
     annotations: { ...WRITE, destructiveHint: true },
-  };
+  });
   const handleLabel = (args: {
     action: 'create' | 'rename' | 'delete';
     name: string;
@@ -204,7 +206,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
 
   server.registerTool(
     'update_draft',
-    {
+    named({
       title: 'Update a draft',
       description: `Replaces the fields given; an omitted or empty field keeps the draft's value. body and htmlBody are replaced together: giving only body drops the draft's HTML version, giving only htmlBody drops its plain text. Attachments are the exception: given ones replace the draft's, and attachments: [] drops them. Omitting attachments on a draft that has some is refused, because the update would lose them: give them again or pass []. The draft is saved as a new version, so its id changes: use the new draftId from the answer. ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({
@@ -221,7 +223,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
           .describe(`${attachmentsDescription} Replace the draft's attachments; [] drops them.`),
       }),
       annotations: WRITE,
-    },
+    }),
     (args, ctx) =>
       run('update_draft', messageTarget(args.draftId), async () => {
         const ref = decodeMessageId(args.draftId);
@@ -236,12 +238,12 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
 
   server.registerTool(
     'delete_draft',
-    {
+    named({
       title: 'Delete a draft',
       description: `Moves a draft to the trash (not a permanent delete; untrash restores it). Returns its id in the trash. ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({ draftId: z.string().describe('Draft id from list_drafts.') }),
       annotations: WRITE,
-    },
+    }),
     (args) =>
       run('delete_draft', messageTarget(args.draftId), async () => {
         const ref = decodeMessageId(args.draftId);
@@ -251,7 +253,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
 
   server.registerTool(
     'update_labels',
-    {
+    named({
       title: 'Add or remove labels',
       description: `Adds and removes labels of a message or a whole conversation. UNREAD and STARRED set the read and star marks. On Gmail every other name is a label (the id stays). On other accounts a folder is a label: adding a folder moves the mail there, removing INBOX archives it, other combinations are refused; a move changes the ids, and the answer gives the new ones. Use trash and mark_spam for the trash and spam. ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({
@@ -260,7 +262,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
         remove: z.array(z.string()).default([]).describe('Label or folder names to remove.'),
       }),
       annotations: WRITE,
-    },
+    }),
     (args) =>
       run('update_labels', targetLabel(args), async () => {
         const target = writeTarget(args);
@@ -303,12 +305,12 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
   for (const move of moves) {
     server.registerTool(
       move.name,
-      {
+      named({
         title: move.title,
         description: `${move.description} The moved mail gets new ids; the answer lists them. ${UNTRUSTED_NOTE}`,
         inputSchema: z.object(targetFields),
         annotations: WRITE,
-      },
+      }),
       (args) =>
         run(move.name, targetLabel(args), async () => {
           const target = writeTarget(args);

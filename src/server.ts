@@ -35,7 +35,12 @@ export function serverInstructions(scope: ToolScope): string {
 
 /** Builds a fresh server for one request (createMcpHandler calls this per request). */
 export function buildMcpServer(scope: ToolScope, deps: ToolDeps): McpServer {
-  const server = new McpServer(SERVER_INFO, { instructions: serverInstructions(scope) });
+  // A per-account endpoint names its account here too, for clients that show the title (D53).
+  const info =
+    scope.scopedAccountId === undefined
+      ? SERVER_INFO
+      : { ...SERVER_INFO, title: `MailMCP ${scope.scopedAccountId}` };
+  const server = new McpServer(info, { instructions: serverInstructions(scope) });
   registerReadTools(server, scope, deps);
   registerWriteTools(server, scope, deps);
   registerSendTools(server, scope, deps);

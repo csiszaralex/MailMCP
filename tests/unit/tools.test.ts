@@ -711,3 +711,44 @@ describe('account descriptions (D52)', () => {
     ]);
   });
 });
+
+describe('the account of a per-account endpoint (D53)', () => {
+  // The send level registers every tool; descriptions stay out of the tool texts (D52 has them).
+  const FULL: Account[] = [
+    { ...account('a'), level: 'send', description: 'Bookings and guests' },
+    { ...account('b'), level: 'send' },
+  ];
+
+  async function fullClient(scopedAccountId?: string): Promise<Client> {
+    const accounts =
+      scopedAccountId === undefined ? FULL : FULL.filter((a) => a.id === scopedAccountId);
+    const server = buildMcpServer({ accounts, scopedAccountId }, deps);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(clientTransport);
+    clients.push(client);
+    return client;
+  }
+
+  it('is in the title and the description of every tool', async () => {
+    const shared = (await (await fullClient()).listTools()).tools;
+    const scoped = (await (await fullClient('a')).listTools()).tools;
+    expect(scoped).toHaveLength(20);
+    expect(scoped.map((t) => [t.name, t.title, t.description])).toEqual(
+      shared.map((t) => [
+        t.name,
+        `${t.title ?? ''} (a)`,
+        `Mail account: a (a@example.org). ${t.description ?? ''}`,
+      ]),
+    );
+  });
+
+  it('is in the title of the server, which has none on the shared endpoint', async () => {
+    expect((await fullClient('a')).getServerVersion()).toEqual({
+      ...SERVER_INFO,
+      title: 'MailMCP a',
+    });
+    expect((await fullClient()).getServerVersion()).toEqual(SERVER_INFO);
+  });
+});
