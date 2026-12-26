@@ -28,7 +28,7 @@ export interface Account {
   provider: Provider;
   /** The level in force where this object is used: the limit, or the endpoint's effective level. */
   level: AccessLevel;
-  /** The owner wants to be asked before every send (D64); nothing reads it yet. */
+  /** The owner wants to be asked before every send (D64); askMeta in tools/scope.ts tells the client. */
   askBeforeSend: boolean;
   signature: string | undefined;
   /** What the account is for, in the owner's words (D52). */

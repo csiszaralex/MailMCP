@@ -25,8 +25,10 @@ import {
   messageTarget,
   NO_TARGET,
   scopeHelpers,
+  singleAccount,
   threadTarget,
   type ToolScope,
+  withUnlistedAccount,
 } from './scope.js';
 
 // The draft-level tools (D15, D16, D22-D24): none sends mail or loses a message. update_draft
@@ -108,7 +110,7 @@ function labelAction(args: {
 export function registerWriteTools(server: McpServer, scope: ToolScope, deps: ToolDeps): void {
   const allowed = accountsAllowing(scope, 'draft');
   if (allowed.length === 0) return;
-  const scoped = scope.scopedAccountId !== undefined;
+  const single = singleAccount(scope) !== undefined;
   const named = accountNamer(scope);
   const { byKey, requestedKey, onlyAccount } = scopeHelpers(scope);
   const writerOf = levelWriter(scope, deps, 'draft');
@@ -179,15 +181,15 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
       return jsonResult({ ok: true });
     });
 
-  if (scoped) {
+  if (single) {
     server.registerTool(
       'create_draft',
-      { ...createDraftMeta, inputSchema: z.object(draftFields) },
+      { ...createDraftMeta, inputSchema: withUnlistedAccount(draftFields) },
       handleCreateDraft,
     );
     server.registerTool(
       'manage_label',
-      { ...labelMeta, inputSchema: z.object(labelFields) },
+      { ...labelMeta, inputSchema: withUnlistedAccount(labelFields) },
       handleLabel,
     );
   } else {

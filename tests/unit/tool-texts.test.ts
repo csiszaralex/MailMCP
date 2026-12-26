@@ -1,14 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import * as z from 'zod';
+import { Client, InMemoryTransport, type Tool } from '@modelcontextprotocol/client';
+import { McpServer } from '@modelcontextprotocol/server';
 import { buildMcpServer, type ToolDeps } from '../../src/server.js';
 import type { Account } from '../../src/config/types.js';
-import { accountNamed } from './account-fixture.js';
+import { withUnlistedAccount } from '../../src/tools/scope.js';
+import { accountNamed, scopeOf } from './account-fixture.js';
 
 // claude.ai ties "Always allow" to the tool name, its description and the descriptions of its
 // top-level parameters (D75), so a change to any of these texts has to be intentional.
 
-const FIRST = accountNamed('a', { level: 'send', description: 'Bookings and guests' });
-const SECOND = accountNamed('b', { level: 'send' });
+const FIRST = accountNamed('a', {
+  key: 'k1',
+  level: 'send',
+  description: 'Bookings and guests',
+});
+const SECOND = accountNamed('b', { key: 'k2', level: 'send' });
 
 /** Listing the tools reaches neither the mail layer nor the log. */
 const unused = (): never => {
@@ -22,16 +29,24 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.close()));
 });
 
-/** The texts of every tool an endpoint lists; with a scoped id, of that per-account endpoint. */
-async function texts(accounts: Account[], scopedAccountId?: string) {
-  const server = buildMcpServer({ accounts, scopedAccountId }, deps);
+async function toolsOf(server: McpServer): Promise<Tool[]> {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: 'test', version: '0.0.0' });
   await client.connect(clientTransport);
   clients.push(client);
-  const { tools } = await client.listTools();
-  return tools
+  return (await client.listTools()).tools;
+}
+
+/** Every tool the endpoint called `name` lists; without a name, the built-in /mcp. */
+async function listTools(accounts: Account[], name?: string): Promise<Tool[]> {
+  const server = buildMcpServer(scopeOf(accounts, name), deps);
+  return toolsOf(server);
+}
+
+/** The texts of the same tools. */
+async function texts(accounts: Account[], name?: string) {
+  return (await listTools(accounts, name))
     .map(({ name, title, description, inputSchema }) => ({
       name,
       title,
@@ -48,6 +63,23 @@ async function texts(accounts: Account[], scopedAccountId?: string) {
     .sort((x, y) => x.name.localeCompare(y.name));
 }
 
+/** The schema as z.object lists it when the tool has no account field. */
+function withoutAccount(schema: Tool['inputSchema']): Tool['inputSchema'] {
+  const { properties, required } = schema;
+  const kept = required?.filter((name) => name !== 'account') ?? [];
+  // Rebuilt in the order of the original keys; z.object leaves out an empty required.
+  return Object.fromEntries(
+    Object.entries(schema).flatMap(([key, value]) => {
+      if (key === 'properties') {
+        const fields = Object.entries(properties ?? {}).filter(([name]) => name !== 'account');
+        return [[key, Object.fromEntries(fields)]];
+      }
+      if (key === 'required') return kept.length === 0 ? [] : [[key, kept]];
+      return [[key, value]];
+    }),
+  ) as Tool['inputSchema'];
+}
+
 type Texts = Awaited<ReturnType<typeof texts>>;
 
 /** The entries of `all` for the tools that `kept` lists. */
@@ -58,7 +90,7 @@ function sameTools(all: Texts, kept: Texts): Texts {
 
 describe('tool texts (D75)', () => {
   it('pins every text of a single-account endpoint', async () => {
-    const listed = await texts([FIRST], 'a');
+    const listed = await texts([FIRST], 'Office');
     expect(listed).toHaveLength(20);
     expect(listed).toMatchSnapshot();
   });
@@ -91,9 +123,39 @@ describe('tool texts (D75)', () => {
   });
 
   it('keeps the texts of a single-account endpoint when level or description changes', async () => {
-    const original = await texts([FIRST], 'a');
-    const changed = await texts([{ ...FIRST, level: 'read', description: 'Invoices' }], 'a');
+    const original = await texts([FIRST], 'Office');
+    const changed = await texts([{ ...FIRST, level: 'read', description: 'Invoices' }], 'Office');
     expect(changed).toHaveLength(8);
     expect(changed).toEqual(sameTools(original, changed));
+  });
+
+  it('lists the input schemas of a single-account endpoint as a plain z.object without account', async () => {
+    // The built-in endpoint makes every schema with z.object, with account as the last field.
+    const builtIn = await listTools([FIRST]);
+    const single = await listTools([FIRST], 'Office');
+    // Strings, so that the order of the keys counts too.
+    expect(single.map((t) => [t.name, JSON.stringify(t.inputSchema)])).toEqual(
+      builtIn.map((t) => [t.name, JSON.stringify(withoutAccount(t.inputSchema))]),
+    );
+  });
+
+  it('lists withUnlistedAccount exactly as z.object of the same fields', async () => {
+    const fields = {
+      needed: z.string().describe('Needed.'),
+      size: z.int().min(1).default(20),
+      extra: z.array(z.email()).optional(),
+    };
+    const server = new McpServer({ name: 'test', version: '0.0.0' });
+    const answer = () => ({ content: [] });
+    server.registerTool('plain', { inputSchema: z.object(fields) }, answer);
+    server.registerTool('unlisted', { inputSchema: withUnlistedAccount(fields) }, answer);
+    server.registerTool('plain_empty', { inputSchema: z.object({}) }, answer);
+    server.registerTool('unlisted_empty', { inputSchema: withUnlistedAccount({}) }, answer);
+    const [plain, unlisted, plainEmpty, unlistedEmpty] = (await toolsOf(server)).map((t) =>
+      JSON.stringify(t.inputSchema),
+    );
+    expect(plain).toContain('needed');
+    expect(unlisted).toBe(plain);
+    expect(unlistedEmpty).toBe(plainEmpty);
   });
 });

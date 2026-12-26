@@ -16,8 +16,10 @@ import {
   messageTarget,
   NO_TARGET,
   scopeHelpers,
+  singleAccount,
   threadTarget,
   type ToolScope,
+  withUnlistedAccount,
 } from './scope.js';
 
 export interface ToolDeps {
@@ -54,9 +56,9 @@ function shape(message: MessageSummary, view: View): object {
 }
 
 export function registerReadTools(server: McpServer, scope: ToolScope, deps: ToolDeps): void {
-  const scoped = scope.scopedAccountId !== undefined;
+  const single = singleAccount(scope) !== undefined;
   const named = accountNamer(scope);
-  const { byKey, requestedKey, onlyAccount } = scopeHelpers(scope);
+  const { byId, byKey, requestedKey, onlyAccount } = scopeHelpers(scope);
   /** The provider of the account a message or thread id names. */
   const providerOf = (accountKey: string): MailProvider => deps.providerFor(byKey(accountKey).key);
   const run = toolRunner(deps.log);
@@ -82,6 +84,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
           jsonResult(
             scope.accounts.map((a) => ({
               id: a.id,
+              name: a.name,
               address: a.address,
               provider: a.provider,
               level: a.level,
@@ -91,6 +94,9 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
         ),
       ),
   );
+
+  // Without an account no other tool has anything to work on (D63).
+  if (scope.accounts.length === 0) return;
 
   // search
   const searchFields = {
@@ -117,8 +123,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     account?: string | undefined;
   }) =>
     run('search', accountTarget(args.account), async () => {
-      const accounts =
-        args.account !== undefined || scoped ? [onlyAccount(args.account)] : scope.accounts;
+      const accounts = args.account === undefined ? scope.accounts : [byId(args.account)];
       const result = await searchAccounts(
         accounts.map((a) => deps.providerFor(a.key)),
         args.query,
@@ -137,10 +142,10 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
       }
       return payload;
     });
-  if (scoped) {
+  if (single) {
     server.registerTool(
       'search',
-      { ...searchMeta, inputSchema: z.object(searchFields) },
+      { ...searchMeta, inputSchema: withUnlistedAccount(searchFields) },
       handleSearch,
     );
   } else {
@@ -283,11 +288,15 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
       });
     });
 
-  if (scoped) {
-    server.registerTool('list_labels', { ...labelsMeta, inputSchema: z.object({}) }, handleLabels);
+  if (single) {
+    server.registerTool(
+      'list_labels',
+      { ...labelsMeta, inputSchema: withUnlistedAccount({}) },
+      handleLabels,
+    );
     server.registerTool(
       'list_drafts',
-      { ...draftsMeta, inputSchema: z.object(draftsFields) },
+      { ...draftsMeta, inputSchema: withUnlistedAccount(draftsFields) },
       handleDrafts,
     );
   } else {
