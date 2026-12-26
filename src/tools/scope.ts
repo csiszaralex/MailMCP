@@ -8,19 +8,32 @@ import type { MailWriter } from '../mail/write-types.js';
 import type { ToolDeps } from './read-tools.js';
 
 export interface ToolScope {
+  /**
+   * The accounts the endpoint serves, with their effective level. Ask the mail layer by
+   * account.key and never hand it one of these objects: a password is looked up by the mail
+   * layer's own account object (PasswordLookup).
+   */
   accounts: readonly Account[];
-  /** Set on /mcp/<id>: the account parameter disappears and ids must belong to it. */
-  scopedAccountId: string | undefined;
+  /** The built-in /mcp: always takes the account parameter and has no title (D63). */
+  builtIn: boolean;
+  /** Display name of the endpoint, for the server title; unused when builtIn. */
+  name: string;
+}
+
+/** The account of an endpoint that names it in its texts instead of taking a parameter (D53). */
+export function singleAccount(scope: ToolScope): Account | undefined {
+  return !scope.builtIn && scope.accounts.length === 1 ? scope.accounts[0] : undefined;
 }
 
 /**
- * An account as the model reads it (D52): id, address, provider, level and the owner's
- * description, for the server instructions.
+ * An account as the model reads it (D52): id, the name if it says more than the id, address,
+ * provider, level and the owner's description, for the server instructions.
  */
 export function accountSummary(account: Account): string {
   const kind = account.provider === 'gmail' ? 'Gmail' : 'IMAP';
   const what = account.description === undefined ? '' : `: ${account.description}`;
-  return `${account.id} = ${account.address} (${kind}, ${account.level})${what}`;
+  const name = account.name === account.id ? '' : `${account.name}, `;
+  return `${account.id} = ${name}${account.address} (${kind}, ${account.level})${what}`;
 }
 
 /**
@@ -36,14 +49,25 @@ export function accountIdSchema(accounts: readonly Account[]) {
 }
 
 /**
- * On a per-account endpoint, puts the account into a tool's title and description (D53): a client
- * that has one connector per account lists the same tools for each, and asks for permission by
- * tool. The shared endpoint takes the account as a parameter, so its titles and descriptions stay.
+ * The schema of an account-taking tool where the account is implied. The parameter is not listed,
+ * so the texts stay as they are, but a client with an older tool list may still send it: it must
+ * reach the handler to be checked, not be dropped (D63).
+ */
+export function withUnlistedAccount<T extends z.ZodRawShape>(fields: T) {
+  const listed = z.object(fields);
+  const accepted = z.object({ ...fields, account: z.string().optional() });
+  return { '~standard': { ...accepted['~standard'], jsonSchema: listed['~standard'].jsonSchema } };
+}
+
+/**
+ * On a single-account endpoint, puts the account into a tool's title and description (D53): a
+ * client that has one connector per account lists the same tools for each, and asks for permission
+ * by tool. Elsewhere the account is a parameter, so the titles and descriptions stay.
  */
 export function accountNamer(
   scope: ToolScope,
 ): <T extends { title: string; description: string }>(config: T) => T {
-  const account = scope.accounts.find((a) => a.id === scope.scopedAccountId);
+  const account = singleAccount(scope);
   if (account === undefined) return (config) => config;
   return (config) => ({
     ...config,
@@ -55,6 +79,17 @@ export function accountNamer(
 /** The accounts of the scope whose level allows `need` (D15). */
 export function accountsAllowing(scope: ToolScope, need: AccessLevel): Account[] {
   return scope.accounts.filter((a) => levelAllows(a.level, need));
+}
+
+/**
+ * What send, reply and forward carry when the owner wants to be asked before a send from any of
+ * the `sending` accounts (D64). It asks the client to confirm each call; the server enforces only
+ * the level. The mark is per tool, so one such account is enough.
+ */
+export function askMeta(sending: readonly Account[]): { _meta?: Record<string, boolean> } {
+  return sending.some((a) => a.askBeforeSend)
+    ? { _meta: { 'anthropic/requiresUserInteraction': true } }
+    : {};
 }
 
 export const NO_TARGET: LogTarget = { account: null, id: null };
@@ -86,15 +121,20 @@ export interface ScopeHelpers {
   readonly byKey: (key: string) => Account;
   /** The scope's account with this AI id, as the account parameter gives it; else unknown_account. */
   readonly byId: (id: string) => Account;
-  /** Log label of a single-account call: the key of its account, or null if there is none; never throws. */
+  /**
+   * Log label of a call that takes one account: the key of the account onlyAccount returns, or null
+   * where that throws; never throws itself.
+   */
   readonly requestedKey: (requested: string | undefined) => string | null;
-  /** The account a single-account call targets; invalid_argument if none was given. */
+  /**
+   * The account a call works with. A given id is always looked up, even where the account is
+   * implied (D63); without one it is the endpoint's single account, or invalid_argument.
+   */
   readonly onlyAccount: (requested: string | undefined) => Account;
 }
 
 export function scopeHelpers(scope: ToolScope): ScopeHelpers {
-  const targetId = (requested: string | undefined): string | undefined =>
-    scope.scopedAccountId ?? requested;
+  const single = singleAccount(scope);
   const byId = (id: string): Account => {
     const found = scope.accounts.find((a) => a.id === id);
     if (found === undefined) {
@@ -115,15 +155,16 @@ export function scopeHelpers(scope: ToolScope): ScopeHelpers {
     },
     byId,
     requestedKey: (requested) => {
-      const id = targetId(requested);
-      return scope.accounts.find((a) => a.id === id)?.key ?? null;
+      const account =
+        requested === undefined ? single : scope.accounts.find((a) => a.id === requested);
+      return account?.key ?? null;
     },
     onlyAccount: (requested) => {
-      const id = targetId(requested);
-      if (id === undefined) {
+      if (requested !== undefined) return byId(requested);
+      if (single === undefined) {
         throw new MailError('invalid_argument', 'The account parameter is required.');
       }
-      return byId(id);
+      return single;
     },
   };
 }

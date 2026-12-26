@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client, InMemoryTransport, type CallToolResult } from '@modelcontextprotocol/client';
-import { buildMcpServer, type ToolDeps } from '../../src/server.js';
+import { buildMcpServer, type ToolDeps, type ToolScope } from '../../src/server.js';
 import type { Account } from '../../src/config/types.js';
 import type { LogRecord } from '../../src/log.js';
 import type { MailProvider, MessageDetail, MessageSummary } from '../../src/mail/types.js';
+import type { MailWriter } from '../../src/mail/write-types.js';
 import { decodeCursor, encodeMessageId, encodeThreadId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
 import { MailError } from '../../src/errors.js';
@@ -17,7 +18,7 @@ import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../../src/mail/ima
 import { SERVER_INFO } from '../../src/server.js';
 import { parseJsonText } from '../../src/boundary.js';
 import { BUSY_MESSAGE, HEAVY_MAX_WAITING, HEAVY_WAIT_LIMIT_MS } from '../../src/tools/heavy.js';
-import { accountNamed, testAccount } from './account-fixture.js';
+import { accountNamed, scopeOf, testAccount } from './account-fixture.js';
 import { callWhileHeld, holdHeavySlot, settle } from './heavy-fixture.js';
 
 function account(id: string): Account {
@@ -80,13 +81,18 @@ const deps: ToolDeps = {
 
 const clients: Client[] = [];
 
-async function connect(scopedAccountId?: string): Promise<Client> {
-  const scope = {
-    accounts:
-      scopedAccountId === undefined ? ACCOUNTS : ACCOUNTS.filter((a) => a.id === scopedAccountId),
-    scopedAccountId,
-  };
-  const server = buildMcpServer(scope, deps);
+/** The endpoint of the one account with this id, called by the id as well; without one, /mcp with all. */
+function scopeFor(accounts: Account[], id?: string): ToolScope {
+  return id === undefined
+    ? scopeOf(accounts)
+    : scopeOf(
+        accounts.filter((a) => a.id === id),
+        id,
+      );
+}
+
+async function connect(id?: string): Promise<Client> {
+  const server = buildMcpServer(scopeFor(ACCOUNTS, id), deps);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
   const client = new Client({ name: 'test', version: '0.0.0' });
@@ -143,7 +149,7 @@ describe('tool list', () => {
     expect(pkg).toMatchObject({ name: SERVER_INFO.name, version: SERVER_INFO.version });
   });
 
-  it('exposes the account parameter only without a scope', async () => {
+  it('exposes the account parameter on /mcp but not on a single-account endpoint', async () => {
     const all = await connect();
     const scoped = await connect('b');
     const searchAll = (await all.listTools()).tools.find((t) => t.name === 'search');
@@ -166,7 +172,14 @@ describe('tool calls', () => {
     const client = await connect('b');
     const result = await client.callTool({ name: 'list_accounts', arguments: {} });
     expect(JSON.parse(textOf(result)) as object).toEqual([
-      { id: 'b', address: 'b@example.org', provider: 'imap', level: 'read', description: null },
+      {
+        id: 'b',
+        name: 'b',
+        address: 'b@example.org',
+        provider: 'imap',
+        level: 'read',
+        description: null,
+      },
     ]);
   });
 
@@ -191,7 +204,7 @@ describe('tool calls', () => {
       log: (record) => logs.push(record),
     });
     const callSearch = async (toolDeps: ToolDeps) => {
-      const server = buildMcpServer({ accounts: ACCOUNTS, scopedAccountId: undefined }, toolDeps);
+      const server = buildMcpServer(scopeOf(ACCOUNTS), toolDeps);
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       await server.connect(serverTransport);
       const client = new Client({ name: 'test', version: '0.0.0' });
@@ -282,7 +295,7 @@ describe('tool calls', () => {
       writerFor: noWriter,
       log: (record) => logs.push(record),
     };
-    const server = buildMcpServer({ accounts: ACCOUNTS, scopedAccountId: undefined }, failingDeps);
+    const server = buildMcpServer(scopeOf(ACCOUNTS), failingDeps);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: 'test', version: '0.0.0' });
@@ -349,12 +362,13 @@ describe('account key and AI id (D54)', () => {
   const messageOf = (key: string): string =>
     encodeMessageId({ account: key, mailbox: 'INBOX', uidValidity: '1', uid: 1 });
 
-  const OFFICE = testAccount({ key: 'k1', id: 'office' });
+  const OFFICE = testAccount({ key: 'k1', id: 'office', name: 'office' });
 
   interface EndpointOptions {
     /** Collects the key of every provider asked for. */
     asked?: string[];
-    scopedAccountId?: string;
+    /** The endpoint's name; without one it is the built-in /mcp. */
+    name?: string;
     /** Replaces methods of the fake providers. */
     methods?: Partial<MailProvider>;
   }
@@ -370,7 +384,7 @@ describe('account key and AI id (D54)', () => {
         return { ...fakeProvider(found), ...options.methods };
       },
     };
-    const server = buildMcpServer({ accounts, scopedAccountId: options.scopedAccountId }, toolDeps);
+    const server = buildMcpServer(scopeOf(accounts, options.name), toolDeps);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: 'test', version: '0.0.0' });
@@ -438,18 +452,15 @@ describe('account key and AI id (D54)', () => {
     expect(logs.map((l) => l.account)).toEqual(['k1', 'k1', 'k1']);
   });
 
-  it('logs the key on a per-account endpoint', async () => {
-    const client = await clientOf([OFFICE], { scopedAccountId: 'office' });
+  it('logs the key on a single-account endpoint', async () => {
+    const client = await clientOf([OFFICE], { name: 'Front Desk' });
     await client.callTool({ name: 'list_labels', arguments: {} });
     expect(logs[0]).toMatchObject({ tool: 'list_labels', account: 'k1', outcome: 'ok' });
   });
 
   it('shows the AI id and never the key in list_accounts, instructions and tool texts', async () => {
-    for (const scopedAccountId of [undefined, 'office']) {
-      const client = await clientOf(
-        [OFFICE],
-        scopedAccountId === undefined ? {} : { scopedAccountId },
-      );
+    for (const options of [{}, { name: 'Front Desk' }]) {
+      const client = await clientOf([OFFICE], options);
       const listed = textOf(await client.callTool({ name: 'list_accounts', arguments: {} }));
       expect(JSON.parse(listed)).toMatchObject([{ id: 'office' }]);
       expect(client.getInstructions()).toContain('- office = a@example.org');
@@ -518,7 +529,7 @@ describe('memory-heavy calls (D50)', () => {
 
   /** A client on its own server, as createMcpHandler builds one per HTTP request. */
   async function freshClient(toolDeps: ToolDeps = recordingDeps): Promise<Client> {
-    const server = buildMcpServer({ accounts: ACCOUNTS, scopedAccountId: undefined }, toolDeps);
+    const server = buildMcpServer(scopeOf(ACCOUNTS), toolDeps);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: 'test', version: '0.0.0' });
@@ -741,10 +752,7 @@ describe('Gmail web links (D51)', () => {
         };
       },
     };
-    const server = buildMcpServer(
-      { accounts: [account('a'), GMAIL], scopedAccountId: undefined },
-      toolDeps,
-    );
+    const server = buildMcpServer(scopeOf([account('a'), GMAIL]), toolDeps);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: 'test', version: '0.0.0' });
@@ -796,12 +804,13 @@ describe('Gmail web links (D51)', () => {
 });
 
 describe('account descriptions (D52)', () => {
-  const DESCRIBED = [{ ...account('a'), description: 'Bookings and guests' }, account('b')];
+  const DESCRIBED = [
+    { ...account('a'), name: 'Front desk', description: 'Bookings and guests' },
+    account('b'),
+  ];
 
-  async function describedClient(scopedAccountId?: string): Promise<Client> {
-    const accounts =
-      scopedAccountId === undefined ? DESCRIBED : DESCRIBED.filter((a) => a.id === scopedAccountId);
-    const server = buildMcpServer({ accounts, scopedAccountId }, deps);
+  async function describedClient(id?: string): Promise<Client> {
+    const server = buildMcpServer(scopeFor(DESCRIBED, id), deps);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: 'test', version: '0.0.0' });
@@ -810,11 +819,11 @@ describe('account descriptions (D52)', () => {
     return client;
   }
 
-  it('hands the client every account, and with several, when to ask', async () => {
+  it('hands the client every account, with its name if that differs from the id, and with several, when to ask', async () => {
     expect((await describedClient()).getInstructions()).toBe(
       [
         'Mail accounts on this endpoint:',
-        '- a = a@example.org (IMAP, read): Bookings and guests',
+        '- a = Front desk, a@example.org (IMAP, read): Bookings and guests',
         '- b = b@example.org (IMAP, read)',
         'Message, thread and draft ids carry their account, and reply and forward send from the account of the original message.',
         'When the user names no account and the conversation does not make clear which one they mean, ask before searching one account, drafting or sending.',
@@ -822,9 +831,9 @@ describe('account descriptions (D52)', () => {
     );
   });
 
-  it('names the one account of a per-account endpoint without the rule', async () => {
+  it('names the one account of a single-account endpoint without the rule', async () => {
     expect((await describedClient('a')).getInstructions()).toBe(
-      'This endpoint serves one mail account:\n- a = a@example.org (IMAP, read): Bookings and guests',
+      'This endpoint serves one mail account:\n- a = Front desk, a@example.org (IMAP, read): Bookings and guests',
     );
   });
 
@@ -839,27 +848,33 @@ describe('account descriptions (D52)', () => {
     expect(JSON.parse(textOf(listed)) as object).toEqual([
       {
         id: 'a',
+        name: 'Front desk',
         address: 'a@example.org',
         provider: 'imap',
         level: 'read',
         description: 'Bookings and guests',
       },
-      { id: 'b', address: 'b@example.org', provider: 'imap', level: 'read', description: null },
+      {
+        id: 'b',
+        name: 'b',
+        address: 'b@example.org',
+        provider: 'imap',
+        level: 'read',
+        description: null,
+      },
     ]);
   });
 });
 
-describe('the account of a per-account endpoint (D53)', () => {
+describe('the account of a single-account endpoint (D53)', () => {
   // The send level registers every tool; account descriptions stay out of the tool texts (D75).
   const FULL: Account[] = [
     { ...account('a'), level: 'send', description: 'Bookings and guests' },
     { ...account('b'), level: 'send' },
   ];
 
-  async function fullClient(scopedAccountId?: string): Promise<Client> {
-    const accounts =
-      scopedAccountId === undefined ? FULL : FULL.filter((a) => a.id === scopedAccountId);
-    const server = buildMcpServer({ accounts, scopedAccountId }, deps);
+  async function fullClient(id?: string): Promise<Client> {
+    const server = buildMcpServer(scopeFor(FULL, id), deps);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: 'test', version: '0.0.0' });
@@ -887,5 +902,190 @@ describe('the account of a per-account endpoint (D53)', () => {
       title: 'MailMCP a',
     });
     expect((await fullClient()).getServerVersion()).toEqual(SERVER_INFO);
+  });
+});
+
+describe('the accounts of an endpoint (D63)', () => {
+  const OFFICE = testAccount({ key: 'k1', id: 'office', name: 'Office', level: 'send' });
+  const BAR = testAccount({ key: 'k2', id: 'bar', name: 'Bar', level: 'send' });
+
+  /** Every provider and writer asked for, and every mail sent. */
+  const reached: string[] = [];
+
+  afterEach(() => {
+    reached.length = 0;
+  });
+
+  const toolDeps: ToolDeps = {
+    ...deps,
+    providerFor: (key) => {
+      reached.push(`provider ${key}`);
+      return fakeProvider(testAccount({ key }));
+    },
+    writerFor: (key) => {
+      reached.push(`writer ${key}`);
+      const writer: Partial<MailWriter> = {
+        account: testAccount({ key }),
+        createDraft: () => Promise.resolve({ draftId: 'd', threadId: 't', warnings: [] }),
+        manageLabel: () => Promise.resolve(),
+        send: () => {
+          reached.push(`sent ${key}`);
+          return Promise.resolve({
+            messageIdHeader: '<m@example.org>',
+            to: [],
+            cc: [],
+            bcc: [],
+            sentCopyId: null,
+            warnings: [],
+          });
+        },
+      };
+      return writer as MailWriter;
+    },
+  };
+
+  async function clientOf(scope: ToolScope): Promise<Client> {
+    const server = buildMcpServer(scope, toolDeps);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(clientTransport);
+    clients.push(client);
+    return client;
+  }
+
+  /** The tools that take an account, with otherwise valid arguments. */
+  const TOOLS: [string, Record<string, string | string[]>][] = [
+    ['search', { query: 'hello' }],
+    ['list_labels', {}],
+    ['list_drafts', {}],
+    ['create_draft', { to: ['bob@example.org'] }],
+    ['manage_label', { action: 'create', name: 'Work' }],
+    ['send', { to: ['bob@example.org'] }],
+  ];
+
+  const accountParams = async (client: Client): Promise<Record<string, object>> =>
+    Object.fromEntries(
+      (await client.listTools()).tools.flatMap((t) => {
+        const param = t.inputSchema.properties?.account;
+        return typeof param === 'object' && param !== null ? [[t.name, param]] : [];
+      }),
+    );
+
+  it('TOOLS has every tool that takes an account', async () => {
+    const listed = Object.keys(await accountParams(await clientOf(scopeOf([OFFICE, BAR]))));
+    expect(listed.sort()).toEqual(TOOLS.map(([name]) => name).sort());
+  });
+
+  it.each(TOOLS)(
+    '%s on a single-account endpoint refuses a foreign account',
+    async (name, args) => {
+      const client = await clientOf(scopeOf([OFFICE], 'Front Desk'));
+      // An id of another account, the internal key of this one, and an empty id.
+      for (const foreign of ['bar', 'k1', '']) {
+        const result = await client.callTool({ name, arguments: { ...args, account: foreign } });
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toBe(
+          `unknown_account: Account "${foreign}" is not available on this endpoint.`,
+        );
+      }
+      expect(reached).toEqual([]);
+      expect(logs.map((l) => [l.tool, l.account, l.code])).toEqual(
+        Array(3).fill([name, null, 'unknown_account']),
+      );
+    },
+  );
+
+  it.each(TOOLS)(
+    '%s on a single-account endpoint accepts its own id or none',
+    async (name, args) => {
+      const client = await clientOf(scopeOf([OFFICE], 'Front Desk'));
+      for (const own of [{ account: 'office' }, {}]) {
+        const result = await client.callTool({ name, arguments: { ...args, ...own } });
+        expect(result.isError).toBeFalsy();
+      }
+      expect(new Set(reached.map((entry) => entry.split(' ')[1]))).toEqual(new Set(['k1']));
+      expect(logs.map((l) => l.account)).toEqual(['k1', 'k1']);
+    },
+  );
+
+  it('send with a stale account never leaves from the remaining account', async () => {
+    const mail = { name: 'send', arguments: { to: ['bob@example.org'], account: 'bar' } };
+    const before = await clientOf(scopeOf([OFFICE, BAR], 'Front Desk'));
+    expect((await before.callTool(mail)).isError).toBeFalsy();
+    expect(reached).toEqual(['writer k2', 'sent k2']);
+    reached.length = 0;
+
+    // The owner took bar off the endpoint; the client still has the old tool list.
+    const after = await clientOf(scopeOf([OFFICE], 'Front Desk'));
+    expect(textOf(await after.callTool(mail))).toMatch(/^unknown_account: /);
+    const draftId = encodeMessageId({
+      account: 'k1',
+      mailbox: 'Drafts',
+      uidValidity: '1',
+      uid: 1,
+    });
+    const draft = await after.callTool({ name: 'send', arguments: { draftId, account: 'bar' } });
+    expect(textOf(draft)).toMatch(/^unknown_account: /);
+    expect(reached).toEqual([]);
+  });
+
+  it('refuses an account that is not a string before the handler', async () => {
+    const client = await clientOf(scopeOf([OFFICE], 'Front Desk'));
+    const result = await client.callTool({
+      name: 'send',
+      arguments: { to: ['bob@example.org'], account: ['bar'] },
+    });
+    expect(result.isError).toBe(true);
+    expect(reached).toEqual([]);
+  });
+
+  it('takes the account parameter on /mcp with one account', async () => {
+    const client = await clientOf(scopeOf([OFFICE]));
+    const params = await accountParams(client);
+    expect(Object.keys(params).sort()).toEqual(TOOLS.map(([name]) => name).sort());
+    for (const param of Object.values(params)) expect(param).toMatchObject({ enum: ['office'] });
+    const search = (await client.listTools()).tools.find((t) => t.name === 'search');
+    expect(search?.title).toBe('Search mail');
+    expect(client.getServerVersion()).toEqual(SERVER_INFO);
+    const unnamed = await client.callTool({
+      name: 'send',
+      arguments: { to: ['bob@example.org'] },
+    });
+    expect(textOf(unnamed)).toBe('invalid_argument: The account parameter is required.');
+    expect(reached).toEqual([]);
+  });
+
+  it('takes the account parameter on an endpoint with two accounts, titled by its name', async () => {
+    const client = await clientOf(scopeOf([OFFICE, BAR], 'Office'));
+    for (const param of Object.values(await accountParams(client))) {
+      expect(param).toMatchObject({ enum: ['office', 'bar'] });
+    }
+    const search = (await client.listTools()).tools.find((t) => t.name === 'search');
+    expect(search?.title).toBe('Search mail');
+    expect(client.getServerVersion()).toEqual({ ...SERVER_INFO, title: 'MailMCP Office' });
+  });
+
+  it('is titled by its name with one account too, while the tools name the account', async () => {
+    const client = await clientOf(scopeOf([OFFICE], 'Front Desk'));
+    expect(client.getServerVersion()).toEqual({ ...SERVER_INFO, title: 'MailMCP Front Desk' });
+    const search = (await client.listTools()).tools.find((t) => t.name === 'search');
+    expect(search?.title).toBe('Search mail (office)');
+  });
+
+  it('offers only list_accounts, empty, without accounts, and says so', async () => {
+    for (const scope of [scopeOf([], 'Office'), scopeOf([])]) {
+      const client = await clientOf(scope);
+      const tools = (await client.listTools()).tools;
+      expect(tools.map((t) => [t.name, t.title])).toEqual([
+        ['list_accounts', 'List mail accounts'],
+      ]);
+      const result = await client.callTool({ name: 'list_accounts', arguments: {} });
+      expect(result.isError).toBeFalsy();
+      expect(JSON.parse(textOf(result))).toEqual([]);
+      expect(client.getInstructions()).toBe(
+        'No mail account is available on this endpoint. The owner can give it access in the MailMCP admin interface.',
+      );
+    }
   });
 });

@@ -13,7 +13,7 @@ import type { MailWriter } from '../../src/mail/write-types.js';
 import { OUTGOING_ATTACHMENTS_LIMIT_BYTES } from '../../src/mail/compose.js';
 import { encodeMessageId, encodeThreadId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
-import { accountNamed } from './account-fixture.js';
+import { accountNamed, scopeOf } from './account-fixture.js';
 import { callWhileHeld } from './heavy-fixture.js';
 import { scopeHelpers } from '../../src/tools/scope.js';
 
@@ -97,10 +97,6 @@ const deps: Omit<ToolDeps, 'writerFor'> = {
 
 const clients: Client[] = [];
 
-function scopeOf(accounts: Account[], scopedAccountId?: string): ToolScope {
-  return { accounts, scopedAccountId };
-}
-
 async function connect(scope: ToolScope = scopeOf(ACCOUNTS)): Promise<Client> {
   // The writers hold the scope's own account objects, as in main.ts.
   const server = buildMcpServer(scope, {
@@ -174,7 +170,7 @@ describe('write tool list', () => {
     });
   });
 
-  it('drops the account parameter on a per-account endpoint', async () => {
+  it('drops the account parameter on a single-account endpoint', async () => {
     const tools = await listTools(scopeOf([acc('b', 'draft')], 'b'));
     for (const name of ['create_draft', 'manage_label']) {
       expect(Object.keys(toolOf(tools, name).inputSchema.properties ?? {}), name).not.toContain(

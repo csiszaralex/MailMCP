@@ -13,7 +13,7 @@ import type { MailWriter } from '../../src/mail/write-types.js';
 import { OUTGOING_ATTACHMENTS_LIMIT_BYTES } from '../../src/mail/compose.js';
 import { encodeMessageId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
-import { accountNamed } from './account-fixture.js';
+import { accountNamed, scopeOf, testAccount } from './account-fixture.js';
 import { callWhileHeld } from './heavy-fixture.js';
 
 const SEND_TOOLS = ['forward', 'reply', 'send'];
@@ -73,10 +73,6 @@ const deps: ToolDeps = {
 
 const clients: Client[] = [];
 
-function scopeOf(accounts: Account[], scopedAccountId?: string): ToolScope {
-  return { accounts, scopedAccountId };
-}
-
 async function connect(scope: ToolScope = scopeOf(ACCOUNTS)): Promise<Client> {
   const server = buildMcpServer(scope, deps);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -131,7 +127,7 @@ describe('send tool list', () => {
     });
   });
 
-  it('drops the account parameter on a per-account endpoint', async () => {
+  it('drops the account parameter on a single-account endpoint', async () => {
     const tools = await listTools(scopeOf([acc('c', 'send')], 'c'));
     for (const name of SEND_TOOLS) {
       expect(Object.keys(toolOf(tools, name).inputSchema.properties ?? {}), name).not.toContain(
@@ -167,6 +163,62 @@ describe('send tool list', () => {
   });
 });
 
+describe('the ask-before-sending mark (D64)', () => {
+  const asking = testAccount({ key: 'k1', id: 'office', level: 'send', askBeforeSend: true });
+  const silent = testAccount({ key: 'k2', id: 'bar', level: 'send', askBeforeSend: false });
+
+  /** The _meta of every tool that has one. */
+  async function marks(scope: ToolScope): Promise<Record<string, object>> {
+    const tools = await listTools(scope);
+    return Object.fromEntries(
+      tools.flatMap((t) => (t._meta === undefined ? [] : [[t.name, t._meta]])),
+    );
+  }
+
+  const mark = { 'anthropic/requiresUserInteraction': true };
+  const ALL_MARKED = { send: mark, reply: mark, forward: mark };
+
+  it('marks send, reply and forward when one sending account asks', async () => {
+    expect(await marks(scopeOf([silent, asking], 'Office'))).toEqual(ALL_MARKED);
+    expect(await marks(scopeOf([silent, asking]))).toEqual(ALL_MARKED);
+    expect(await marks(scopeOf([asking], 'Office'))).toEqual(ALL_MARKED);
+  });
+
+  it('has no mark when no account asks', async () => {
+    expect(await marks(scopeOf([silent], 'Office'))).toEqual({});
+  });
+
+  it('has no mark when the asking account cannot send here', async () => {
+    const lowered: Account = { ...asking, level: 'draft' };
+    const scope = scopeOf([silent, lowered], 'Office');
+    expect((await listTools(scope)).map((t) => t.name)).toContain('send');
+    expect(await marks(scope)).toEqual({});
+  });
+});
+
+describe('the effective level of an endpoint (D60)', () => {
+  // The account may send up to its limit; this endpoint lowers it.
+  const LIMIT = testAccount({ key: 'k1', id: 'office', level: 'send' });
+  const sender = testAccount({ key: 'k2', id: 'bar', level: 'send' });
+
+  it('refuses by the effective level', async () => {
+    const readOnly = scopeOf([{ ...LIMIT, level: 'read' }], 'Office');
+    const names = (await listTools(readOnly)).map((t) => t.name);
+    for (const name of [...SEND_TOOLS, 'create_draft']) expect(names).not.toContain(name);
+  });
+
+  it('refuses by the effective level where another account may send', async () => {
+    const mixed = scopeOf([{ ...LIMIT, level: 'read' }, sender], 'Office');
+    const res = await call('reply', { messageId: idOf('k1'), body: 'x' }, mixed);
+    expect(textOf(res)).toBe(
+      'not_permitted: Account "office" has level read; this tool needs send.',
+    );
+    const send = await call('send', { account: 'office', to: ['bob@example.org'] }, mixed);
+    expect(send.isError).toBe(true);
+    expect(writerCalls).toEqual([]);
+  });
+});
+
 describe('send', () => {
   it('sends a new mail with the connector defaults', async () => {
     const res = await call('send', { account: 'c', to: ['bob@example.org'], subject: 'Hi' });
@@ -199,8 +251,8 @@ describe('send', () => {
     ]);
   });
 
-  it('sends a new mail from the account of a per-account endpoint', async () => {
-    // createApp builds /mcp/<id> with exactly this scope.
+  it('sends a new mail from the account of a single-account endpoint', async () => {
+    // createApp builds /mcp/<id> with such a scope.
     const res = await call(
       'send',
       { to: ['bob@example.org'], subject: 'Hi' },

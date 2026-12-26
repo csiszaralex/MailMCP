@@ -21,10 +21,13 @@ import {
   accountIdSchema,
   accountNamer,
   accountsAllowing,
+  askMeta,
   levelWriter,
   messageTarget,
   scopeHelpers,
+  singleAccount,
   type ToolScope,
+  withUnlistedAccount,
 } from './scope.js';
 
 // The send-level tools (D15, D18, D19, D21): the mail leaves at once and cannot be recalled.
@@ -45,7 +48,8 @@ const nonEmpty = (list: string[] | undefined): string[] | undefined =>
 export function registerSendTools(server: McpServer, scope: ToolScope, deps: ToolDeps): void {
   const allowed = accountsAllowing(scope, 'send');
   if (allowed.length === 0) return;
-  const scoped = scope.scopedAccountId !== undefined;
+  const single = singleAccount(scope) !== undefined;
+  const ask = askMeta(allowed);
   const named = accountNamer(scope);
   const { byId, requestedKey, onlyAccount } = scopeHelpers(scope);
   const writerOf = levelWriter(scope, deps, 'send');
@@ -65,6 +69,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
     title: 'Send an email',
     description: `Sends a new mail, or with draftId a saved draft. ${IMMEDIATE} A new mail needs at least one recipient (to, cc or bcc). Attachments together at most ${ATTACHMENT_LIMIT_MB} MB decoded. ${RETURNS} ${UNTRUSTED_NOTE}`,
     annotations: SEND,
+    ...ask,
   });
   const handleSend = (
     args: CompositionInput & { draftId?: string | undefined; account?: string | undefined },
@@ -113,8 +118,12 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
       },
     );
 
-  if (scoped) {
-    server.registerTool('send', { ...sendMeta, inputSchema: z.object(sendFields) }, handleSend);
+  if (single) {
+    server.registerTool(
+      'send',
+      { ...sendMeta, inputSchema: withUnlistedAccount(sendFields) },
+      handleSend,
+    );
   } else {
     server.registerTool(
       'send',
@@ -150,6 +159,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
         includeSignature: compositionFields.includeSignature,
       }),
       annotations: SEND,
+      ...ask,
     }),
     (args, ctx) =>
       run('reply', messageTarget(args.messageId), async () => {
@@ -192,6 +202,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
         includeSignature: compositionFields.includeSignature,
       }),
       annotations: SEND,
+      ...ask,
     }),
     (args, ctx) =>
       run('forward', messageTarget(args.messageId), async () => {

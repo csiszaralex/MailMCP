@@ -1,4 +1,5 @@
 import type { Account } from '../../src/config/types.js';
+import type { ToolScope } from '../../src/tools/scope.js';
 
 /** A complete account named "a"; pass only the fields a test is about. */
 export function testAccount(overrides: Partial<Account> = {}): Account {
@@ -33,4 +34,9 @@ export function accountNamed(id: string, overrides: Partial<Account> = {}): Acco
     username: address,
     ...overrides,
   });
+}
+
+/** The scope of the endpoint called `name`; without a name, of the built-in /mcp. */
+export function scopeOf(accounts: readonly Account[], name?: string): ToolScope {
+  return { accounts, builtIn: name === undefined, name: name ?? '' };
 }

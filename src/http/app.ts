@@ -76,14 +76,14 @@ export function createApp(accounts: readonly Account[], deps: ToolDeps, options:
   const handlers = new Map<string, McpHandler>([
     [
       MCP_PATH,
-      createMcpHandler(() => buildMcpServer({ accounts, scopedAccountId: undefined }, deps), {
+      createMcpHandler(() => buildMcpServer({ accounts, builtIn: true, name: '' }, deps), {
         maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
       }),
     ],
     ...accounts.map((account): [string, McpHandler] => [
       accountMcpPath(account.id),
       createMcpHandler(
-        () => buildMcpServer({ accounts: [account], scopedAccountId: account.id }, deps),
+        () => buildMcpServer({ accounts: [account], builtIn: false, name: account.name }, deps),
         { maxRequestBodySize: MAX_REQUEST_BODY_BYTES },
       ),
     ]),
