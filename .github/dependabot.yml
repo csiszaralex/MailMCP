@@ -9,8 +9,9 @@ updates:
       interval: weekly
     commit-message:
       prefix: ci(github)
-  # The base image in the Dockerfile's first FROM line, tag and digest (D39). A new Node version
-  # also needs .node-version: tests/unit/docker-image.test.ts fails the pull request until then.
+  # The base image in the Dockerfile's first FROM line, tag and digest (D39). CI takes its Node
+  # version from that line, so the checks run on the proposed version. A new major also needs
+  # .node-version: tests/unit/docker-image.test.ts fails the pull request until then.
   - package-ecosystem: docker
     directory: /
     schedule:

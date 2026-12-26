@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-// D39: .node-version is the one place for the Node version; the Dockerfile follows it.
-const nodeVersion = readFileSync('.node-version', 'utf8').trim();
+// D39: the Dockerfile holds the exact Node version; .node-version only the major, for fnm.
+const nodeMajor = readFileSync('.node-version', 'utf8').trim();
 const dockerfile = readFileSync('Dockerfile', 'utf8');
 
 /** The image of every FROM line, without a --platform or similar flag, in order. */
@@ -15,10 +15,11 @@ function fromImages(): { image: string; stage: string | undefined }[] {
 
 describe('Dockerfile', () => {
   // A literal FROM line, not an ARG default: Dependabot updates only those.
-  it('names the node image once, in its first FROM, on the version in .node-version, pinned by digest', () => {
+  it('names the node image once, in its first FROM, on the major in .node-version, pinned by digest', () => {
+    expect(nodeMajor).toMatch(/^\d+$/);
     const [first] = fromImages();
     expect(first?.image).toMatch(
-      new RegExp(`^node:${nodeVersion.replaceAll('.', '\\.')}-alpine[0-9.]*@sha256:[0-9a-f]{64}$`),
+      new RegExp(`^node:${nodeMajor}\\.\\d+\\.\\d+-alpine[0-9.]*@sha256:[0-9a-f]{64}$`),
     );
     expect(first?.stage).toBeDefined();
     expect(dockerfile.match(/node:\d/g)).toHaveLength(1);

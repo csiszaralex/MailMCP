@@ -1,6 +1,6 @@
-# D39. The one place for the base image, pinned by digest (the multi-arch index). Its Node version
-# follows .node-version; tests/unit/docker-image.test.ts checks both. It stays a literal FROM line
-# because Dependabot reads only those, not an ARG default (dependabot-core issue 2057).
+# D39. The one place for the base image, pinned by digest (the multi-arch index), and for the exact
+# Node version: CI reads it from this line, .node-version holds only the major. It stays a literal
+# FROM line because Dependabot reads only those, not an ARG default (dependabot-core issue 2057).
 FROM node:26.13.1-alpine3.24@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS node-image
 
 FROM node-image AS base
