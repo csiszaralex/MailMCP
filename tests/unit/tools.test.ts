@@ -736,15 +736,30 @@ describe('Gmail web links (D51)', () => {
   const GMAIL: Account = { ...account('g'), key: 'kg', provider: 'gmail' };
   const THREAD = '1790000000000000001';
   const LINK = `https://mail.google.com/mail/u/0/#inbox/${BigInt(THREAD).toString(16)}`;
+  const MESSAGE = '1790000000000000002';
+  /** The token is "msg-f:" and MESSAGE, as Gmail encodes them (see gmail-web.ts). */
+  const MESSAGE_LINK =
+    'https://mail.google.com/mail/u/0/#inbox/CXKnWZngLGgsFmLmBgrrrqpsKqZXzwQxfWSsWpL';
 
-  /** A client whose endpoint has the IMAP account a and the Gmail account g. */
-  async function linkClient(asked: string[]): Promise<Client> {
+  const OTHER_GMAIL: Account = { ...account('h'), key: 'kh', provider: 'gmail' };
+  const IMAP: Account = { ...account('i'), key: 'ki' };
+
+  /** A client whose endpoint has these accounts; only g has the message a link names. */
+  async function linkClient(
+    asked: string[],
+    accounts: Account[] = [account('a'), GMAIL],
+  ): Promise<Client> {
     const toolDeps: ToolDeps = {
       ...deps,
       providerFor: (key) => {
-        const fake = fakeProvider(key === GMAIL.key ? GMAIL : account(key));
+        const fake = fakeProvider(accounts.find((a) => a.key === key) ?? account(key));
         return {
           ...fake,
+          findGmailMessage: (gmailMessageId) => {
+            asked.push(`${key} ${gmailMessageId}`);
+            const ref = { account: key, mailbox: 'All', uidValidity: '1', uid: 1 };
+            return Promise.resolve(key === GMAIL.key ? { ref, gmailThreadId: THREAD } : null);
+          },
           getThread: (ref, format) => {
             asked.push(`${key} ${JSON.stringify(ref)}`);
             return fake.getThread(ref, format);
@@ -752,7 +767,7 @@ describe('Gmail web links (D51)', () => {
         };
       },
     };
-    const server = buildMcpServer(scopeOf([account('a'), GMAIL]), toolDeps);
+    const server = buildMcpServer(scopeOf(accounts), toolDeps);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: 'test', version: '0.0.0' });
@@ -801,6 +816,46 @@ describe('Gmail web links (D51)', () => {
     });
     expect(asked).toEqual([]);
   });
+
+  /** MESSAGE_LINK in each tool that takes a Gmail link. */
+  const LINK_CALLS = [
+    ['get_message', { messageId: MESSAGE_LINK }],
+    ['get_thread', { threadId: MESSAGE_LINK }],
+  ] as const;
+
+  it.each(LINK_CALLS)('%s looks a link up only in the given account', async (name, args) => {
+    const asked: string[] = [];
+    const client = await linkClient(asked, [IMAP, OTHER_GMAIL, GMAIL]);
+    const found = await client.callTool({ name, arguments: { ...args, account: 'g' } });
+    expect(found.isError).toBeFalsy();
+    expect(JSON.stringify(found.content)).toContain('hello from g');
+    expect(asked.filter((entry) => !entry.startsWith('kg '))).toEqual([]);
+
+    asked.length = 0;
+    const missed = await client.callTool({ name, arguments: { ...args, account: 'h' } });
+    const what = name === 'get_message' ? 'message' : 'conversation';
+    expect(textOf(missed)).toBe(
+      `not_found: Account h (h@example.org) does not have this ${what}. The link may come from another account.`,
+    );
+    expect(asked).toEqual([`kh ${MESSAGE}`]);
+  });
+
+  it.each(LINK_CALLS)(
+    '%s refuses a link with an account that is not Gmail or unknown',
+    async (name, args) => {
+      const asked: string[] = [];
+      const client = await linkClient(asked, [IMAP, GMAIL]);
+      const imap = await client.callTool({ name, arguments: { ...args, account: 'i' } });
+      expect(textOf(imap)).toBe(
+        'invalid_argument: Account "i" is not a Gmail account, so a Gmail link cannot be looked up in it.',
+      );
+      const unknown = await client.callTool({ name, arguments: { ...args, account: 'ki' } });
+      expect(textOf(unknown)).toBe(
+        'unknown_account: Account "ki" is not available on this endpoint.',
+      );
+      expect(asked).toEqual([]);
+    },
+  );
 });
 
 describe('account descriptions (D52)', () => {
@@ -924,21 +979,33 @@ describe('the accounts of an endpoint (D63)', () => {
     },
     writerFor: (key) => {
       reached.push(`writer ${key}`);
+      const moved = () => Promise.resolve({ messageIds: [], warnings: [] });
+      const sent = () => {
+        reached.push(`sent ${key}`);
+        return Promise.resolve({
+          messageIdHeader: '<m@example.org>',
+          to: [],
+          cc: [],
+          bcc: [],
+          sentCopyId: null,
+          warnings: [],
+        });
+      };
       const writer: Partial<MailWriter> = {
         account: testAccount({ key }),
         createDraft: () => Promise.resolve({ draftId: 'd', threadId: 't', warnings: [] }),
+        updateDraft: () => Promise.resolve({ draftId: 'd', threadId: 't', warnings: [] }),
+        deleteDraft: moved,
         manageLabel: () => Promise.resolve(),
-        send: () => {
-          reached.push(`sent ${key}`);
-          return Promise.resolve({
-            messageIdHeader: '<m@example.org>',
-            to: [],
-            cc: [],
-            bcc: [],
-            sentCopyId: null,
-            warnings: [],
-          });
-        },
+        updateLabels: moved,
+        trash: moved,
+        untrash: moved,
+        markSpam: moved,
+        unmarkSpam: moved,
+        send: sent,
+        sendDraft: sent,
+        reply: sent,
+        forward: sent,
       };
       return writer as MailWriter;
     },
@@ -963,6 +1030,31 @@ describe('the accounts of an endpoint (D63)', () => {
     ['manage_label', { action: 'create', name: 'Work' }],
     ['send', { to: ['bob@example.org'] }],
   ];
+
+  /** A message id of the account with this key. */
+  const idOf = (key: string): string =>
+    encodeMessageId({ account: key, mailbox: 'INBOX', uidValidity: '1', uid: 1 });
+  const threadOf = (key: string): string =>
+    encodeThreadId({ kind: 'gmail', account: key, gmailThreadId: '1790000000000000001' });
+
+  /** The tools that work from an id and do not list an account, with valid arguments for a key. */
+  const ID_TOOLS: [string, (key: string) => Record<string, string | string[]>][] = [
+    ['get_message', (key) => ({ messageId: idOf(key) })],
+    ['get_thread', (key) => ({ threadId: threadOf(key) })],
+    ['download_attachment', (key) => ({ messageId: idOf(key), attachmentId: '2' })],
+    ['get_draft', (key) => ({ draftId: idOf(key) })],
+    ['update_draft', (key) => ({ draftId: idOf(key), subject: 'New' })],
+    ['delete_draft', (key) => ({ draftId: idOf(key) })],
+    ['update_labels', (key) => ({ messageId: idOf(key), add: ['STARRED'] })],
+    ['trash', (key) => ({ messageId: idOf(key) })],
+    ['untrash', (key) => ({ messageId: idOf(key) })],
+    ['mark_spam', (key) => ({ messageId: idOf(key) })],
+    ['unmark_spam', (key) => ({ threadId: threadOf(key) })],
+    ['reply', (key) => ({ messageId: idOf(key), body: 'Thanks' })],
+    ['forward', (key) => ({ messageId: idOf(key), to: ['bob@example.org'] })],
+  ];
+  /** send with a draft works from an id too, though most endpoints list its account parameter. */
+  const ID_CALLS: typeof ID_TOOLS = [...ID_TOOLS, ['send', (key) => ({ draftId: idOf(key) })]];
 
   const accountParams = async (client: Client): Promise<Record<string, object>> =>
     Object.fromEntries(
@@ -1006,6 +1098,71 @@ describe('the accounts of an endpoint (D63)', () => {
       }
       expect(new Set(reached.map((entry) => entry.split(' ')[1]))).toEqual(new Set(['k1']));
       expect(logs.map((l) => l.account)).toEqual(['k1', 'k1']);
+    },
+  );
+
+  /** /mcp and a named endpoint, each with one account and with two. */
+  const SCOPES = [undefined, 'Front Desk'].flatMap((endpoint) => [
+    scopeOf([OFFICE], endpoint),
+    scopeOf([OFFICE, BAR], endpoint),
+  ]);
+
+  it('ID_TOOLS has every other tool but list_accounts', async () => {
+    const all = (await (await clientOf(scopeOf([OFFICE, BAR]))).listTools()).tools;
+    const known = [...TOOLS, ...ID_TOOLS].map(([name]) => name);
+    expect(all.map((t) => t.name).sort()).toEqual([...known, 'list_accounts'].sort());
+  });
+
+  it.each(ID_TOOLS)('%s refuses an account the endpoint does not have', async (name, argsFor) => {
+    for (const scope of SCOPES) {
+      const client = await clientOf(scope);
+      // An unknown id, the internal key, and an empty id.
+      for (const foreign of ['ghost', 'k1', '']) {
+        const args = { ...argsFor('k1'), account: foreign };
+        const result = await client.callTool({ name, arguments: args });
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toBe(
+          `unknown_account: Account "${foreign}" is not available on this endpoint.`,
+        );
+      }
+    }
+    expect(reached).toEqual([]);
+  });
+
+  it.each(ID_CALLS)('%s refuses an id of another account than the given', async (name, argsFor) => {
+    for (const endpoint of [undefined, 'Front Desk']) {
+      const client = await clientOf(scopeOf([OFFICE, BAR], endpoint));
+      const args = { ...argsFor('k1'), account: 'bar' };
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toBe('invalid_argument: This id does not belong to account "bar".');
+    }
+    expect(reached).toEqual([]);
+  });
+
+  it.each(ID_CALLS)('%s accepts the account of the id, or none', async (name, argsFor) => {
+    for (const scope of SCOPES) {
+      const client = await clientOf(scope);
+      for (const own of [{ account: 'office' }, {}]) {
+        reached.length = 0;
+        const result = await client.callTool({ name, arguments: { ...argsFor('k1'), ...own } });
+        expect(result.isError).toBeFalsy();
+        expect(new Set(reached.map((entry) => entry.split(' ')[1]))).toEqual(new Set(['k1']));
+      }
+    }
+  });
+
+  it.each(ID_CALLS)(
+    '%s does not show the key of an account outside the endpoint',
+    async (name, argsFor) => {
+      const client = await clientOf(scopeOf([OFFICE], 'Front Desk'));
+      for (const own of [{ account: 'office' }, {}]) {
+        const result = await client.callTool({ name, arguments: { ...argsFor('k2'), ...own } });
+        expect(textOf(result)).toBe(
+          'unknown_account: This id belongs to an account that is not available on this endpoint.',
+        );
+      }
+      expect(reached).toEqual([]);
     },
   );
 

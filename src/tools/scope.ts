@@ -4,6 +4,7 @@ import type { AccessLevel, Account } from '../config/types.js';
 import { MailError } from '../errors.js';
 import { decodeMessageId, decodeThreadId } from '../ids.js';
 import type { LogTarget } from '../log.js';
+import { assertOwnAccount } from '../mail/ref-checks.js';
 import type { MailWriter } from '../mail/write-types.js';
 import type { ToolDeps } from './read-tools.js';
 
@@ -49,9 +50,10 @@ export function accountIdSchema(accounts: readonly Account[]) {
 }
 
 /**
- * The schema of an account-taking tool where the account is implied. The parameter is not listed,
- * so the texts stay as they are, but a client with an older tool list may still send it: it must
- * reach the handler to be checked, not be dropped (D63).
+ * The schema of a tool that accepts an account without listing it, so the texts stay as they are:
+ * an account-taking tool on a single-account endpoint, and on every endpoint a tool that works
+ * from an id. A client may send one anyway, from an older tool list or because sibling tools take
+ * it. It must reach the handler to be checked, not be dropped (D63).
  */
 export function withUnlistedAccount<T extends z.ZodRawShape>(fields: T) {
   const listed = z.object(fields);
@@ -131,6 +133,12 @@ export interface ScopeHelpers {
    * implied (D63); without one it is the endpoint's single account, or invalid_argument.
    */
   readonly onlyAccount: (requested: string | undefined) => Account;
+  /**
+   * The account a message or thread id belongs to: `accountKey` is the key the id carries. An
+   * account given next to the id must be that one, else invalid_argument; one that the endpoint
+   * does not offer, given or carried by the id, is unknown_account.
+   */
+  readonly accountOfId: (accountKey: string, requested: string | undefined) => Account;
 }
 
 export function scopeHelpers(scope: ToolScope): ScopeHelpers {
@@ -142,17 +150,18 @@ export function scopeHelpers(scope: ToolScope): ScopeHelpers {
     }
     return found;
   };
+  const byKey = (key: string): Account => {
+    const found = scope.accounts.find((a) => a.key === key);
+    if (found === undefined) {
+      throw new MailError(
+        'unknown_account',
+        'This id belongs to an account that is not available on this endpoint.',
+      );
+    }
+    return found;
+  };
   return {
-    byKey: (key) => {
-      const found = scope.accounts.find((a) => a.key === key);
-      if (found === undefined) {
-        throw new MailError(
-          'unknown_account',
-          'This id belongs to an account that is not available on this endpoint.',
-        );
-      }
-      return found;
-    },
+    byKey,
     byId,
     requestedKey: (requested) => {
       const account =
@@ -165,6 +174,12 @@ export function scopeHelpers(scope: ToolScope): ScopeHelpers {
         throw new MailError('invalid_argument', 'The account parameter is required.');
       }
       return single;
+    },
+    accountOfId: (accountKey, requested) => {
+      const chosen = requested === undefined ? undefined : byId(requested);
+      const owner = byKey(accountKey);
+      if (chosen !== undefined) assertOwnAccount(chosen, owner.key);
+      return owner;
     },
   };
 }

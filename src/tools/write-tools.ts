@@ -112,7 +112,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
   if (allowed.length === 0) return;
   const single = singleAccount(scope) !== undefined;
   const named = accountNamer(scope);
-  const { byKey, requestedKey, onlyAccount } = scopeHelpers(scope);
+  const { byKey, requestedKey, onlyAccount, accountOfId } = scopeHelpers(scope);
   const writerOf = levelWriter(scope, deps, 'draft');
   const run = toolRunner(deps.log);
   const accountTarget = (requested: string | undefined): LogTarget => ({
@@ -211,7 +211,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
     named({
       title: 'Update a draft',
       description: `Replaces the fields given; an omitted or empty field keeps the draft's value. body and htmlBody are replaced together: giving only body drops the draft's HTML version, giving only htmlBody drops its plain text. Attachments are the exception: given ones replace the draft's, and attachments: [] drops them. Omitting attachments on a draft that has some is refused, because the update would lose them: give them again or pass []. The draft is saved as a new version, so its id changes: use the new draftId from the answer. ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({
+      inputSchema: withUnlistedAccount({
         draftId: z.string().describe('Draft id from list_drafts or create_draft.'),
         to: addressListSchema.optional(),
         cc: addressListSchema.optional(),
@@ -229,7 +229,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
     (args, ctx) =>
       run('update_draft', messageTarget(args.draftId), async () => {
         const ref = decodeMessageId(args.draftId);
-        const writer = writerOf(ref.account);
+        const writer = writerOf(accountOfId(ref.account, args.account).key);
         const patch = draftPatch(args);
         // Always: the stored draft is read back whole, attachments included, even when they go.
         return runHeavy(ctx.mcpReq.signal, async () =>
@@ -243,13 +243,17 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
     named({
       title: 'Delete a draft',
       description: `Moves a draft to the trash (not a permanent delete; untrash restores it). Returns its id in the trash. ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({ draftId: z.string().describe('Draft id from list_drafts.') }),
+      inputSchema: withUnlistedAccount({
+        draftId: z.string().describe('Draft id from list_drafts.'),
+      }),
       annotations: WRITE,
     }),
     (args) =>
       run('delete_draft', messageTarget(args.draftId), async () => {
         const ref = decodeMessageId(args.draftId);
-        return jsonResult(await writerOf(ref.account).deleteDraft(ref));
+        return jsonResult(
+          await writerOf(accountOfId(ref.account, args.account).key).deleteDraft(ref),
+        );
       }),
   );
 
@@ -258,7 +262,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
     named({
       title: 'Add or remove labels',
       description: `Adds and removes labels of a message or a whole conversation. UNREAD and STARRED set the read and star marks. On Gmail every other name is a label (the id stays). On other accounts a folder is a label: adding a folder moves the mail there, removing INBOX archives it, other combinations are refused; a move changes the ids, and the answer gives the new ones. Use trash and mark_spam for the trash and spam. ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({
+      inputSchema: withUnlistedAccount({
         ...targetFields,
         add: z.array(z.string()).default([]).describe('Label or folder names to add.'),
         remove: z.array(z.string()).default([]).describe('Label or folder names to remove.'),
@@ -268,7 +272,7 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
     (args) =>
       run('update_labels', targetLabel(args), async () => {
         const target = writeTarget(args);
-        const writer = writerOf(target.ref.account);
+        const writer = writerOf(accountOfId(target.ref.account, args.account).key);
         return jsonResult(
           await writer.updateLabels(target, { add: args.add, remove: args.remove }),
         );
@@ -310,13 +314,13 @@ export function registerWriteTools(server: McpServer, scope: ToolScope, deps: To
       named({
         title: move.title,
         description: `${move.description} The moved mail gets new ids; the answer lists them. ${UNTRUSTED_NOTE}`,
-        inputSchema: z.object(targetFields),
+        inputSchema: withUnlistedAccount(targetFields),
         annotations: WRITE,
       }),
       (args) =>
         run(move.name, targetLabel(args), async () => {
           const target = writeTarget(args);
-          const writer = writerOf(target.ref.account);
+          const writer = writerOf(accountOfId(target.ref.account, args.account).key);
           return jsonResult(await writer[move.method](target));
         }),
     );

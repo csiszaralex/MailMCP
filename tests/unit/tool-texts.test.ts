@@ -17,6 +17,23 @@ const FIRST = accountNamed('a', {
 });
 const SECOND = accountNamed('b', { key: 'k2', level: 'send' });
 
+/** They accept an account without listing it, whatever the endpoint (withUnlistedAccount). */
+const ID_TOOLS = [
+  'delete_draft',
+  'download_attachment',
+  'forward',
+  'get_draft',
+  'get_message',
+  'get_thread',
+  'mark_spam',
+  'reply',
+  'trash',
+  'unmark_spam',
+  'untrash',
+  'update_draft',
+  'update_labels',
+];
+
 /** Listing the tools reaches neither the mail layer nor the log. */
 const unused = (): never => {
   throw new Error('listing the tools calls no dependency');
@@ -130,13 +147,27 @@ describe('tool texts (D75)', () => {
   });
 
   it('lists the input schemas of a single-account endpoint as a plain z.object without account', async () => {
-    // The built-in endpoint makes every schema with z.object, with account as the last field.
+    // The built-in endpoint makes the schema of every account-taking tool with z.object, with
+    // account as the last field. The other tools must list the same on both.
     const builtIn = await listTools([FIRST]);
     const single = await listTools([FIRST], 'Office');
     // Strings, so that the order of the keys counts too.
     expect(single.map((t) => [t.name, JSON.stringify(t.inputSchema)])).toEqual(
       builtIn.map((t) => [t.name, JSON.stringify(withoutAccount(t.inputSchema))]),
     );
+  });
+
+  it('lists the tools that work from an id without account, the same on every endpoint', async () => {
+    const schemas = async (accounts: Account[], name?: string) =>
+      (await listTools(accounts, name))
+        .filter((t) => ID_TOOLS.includes(t.name))
+        .map((t) => [t.name, JSON.stringify(t.inputSchema)]);
+    const single = await schemas([FIRST], 'Office');
+    expect(single.map(([name]) => name).sort()).toEqual(ID_TOOLS);
+    for (const [name, schema] of single) expect(schema, name).not.toContain('"account"');
+    expect(await schemas([FIRST])).toEqual(single);
+    expect(await schemas([FIRST, SECOND])).toEqual(single);
+    expect(await schemas([FIRST, SECOND], 'Office')).toEqual(single);
   });
 
   it('lists withUnlistedAccount exactly as z.object of the same fields', async () => {
