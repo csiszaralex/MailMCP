@@ -21,7 +21,7 @@ function gmail(id: string, holdings: Holdings, calls: string[]): MailProvider {
     olderOmitted: 0,
   });
   return {
-    account: { id, provider: 'gmail' } as Account,
+    account: { id, address: `${id}@example.com`, provider: 'gmail' } as Account,
     getThread: (ref: ThreadRef) => {
       calls.push(`${id} getThread`);
       if (holdings.fails === true) return Promise.reject(new Error('connection lost'));
@@ -79,14 +79,21 @@ describe('gmailThread', () => {
     ]);
   });
 
-  it('answers not_found when no account has it', async () => {
+  it('answers not_found naming the accounts it asked, as a link may come from another one', async () => {
     const providers = [gmail('personal', {}, []), gmail('studio', {}, [])];
     await expect(
       gmailThread(providers, { kind: 'thread', gmailThreadId: THREAD }, 'plain'),
-    ).rejects.toMatchObject({ code: 'not_found' });
+    ).rejects.toMatchObject({
+      code: 'not_found',
+      message:
+        'None of the Gmail accounts on this endpoint has this conversation: personal (personal@example.com), studio (studio@example.com). The link may come from an account that is not connected here.',
+    });
     await expect(
       gmailThread([], { kind: 'thread', gmailThreadId: THREAD }, 'plain'),
-    ).rejects.toMatchObject({ code: 'not_found' });
+    ).rejects.toMatchObject({
+      code: 'not_found',
+      message: 'This endpoint has no Gmail account to look up the conversation in.',
+    });
   });
 
   it('stops at an account that fails rather than skipping it', async () => {
@@ -141,6 +148,11 @@ describe('gmailMessage', () => {
         { kind: 'message', gmailMessageId: MESSAGE },
         'plain',
       ),
-    ).rejects.toMatchObject({ code: 'not_found' });
+    ).rejects.toMatchObject({
+      code: 'not_found',
+      message: expect.stringContaining(
+        'has this message: personal (personal@example.com)',
+      ) as string,
+    });
   });
 });
