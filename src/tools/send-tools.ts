@@ -2,7 +2,6 @@ import * as z from 'zod';
 import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 import { MailError } from '../errors.js';
 import { decodeMessageId } from '../ids.js';
-import { assertOwnAccount } from '../mail/ref-checks.js';
 import {
   addressListSchema,
   ATTACHMENT_LIMIT_MB,
@@ -51,7 +50,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
   const single = singleAccount(scope) !== undefined;
   const ask = askMeta(allowed);
   const named = accountNamer(scope);
-  const { byId, requestedKey, onlyAccount } = scopeHelpers(scope);
+  const { requestedKey, onlyAccount, accountOfId } = scopeHelpers(scope);
   const writerOf = levelWriter(scope, deps, 'send');
   const run = toolRunner(deps.log);
 
@@ -81,8 +80,6 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
         ? { account: requestedKey(args.account), id: null }
         : messageTarget(args.draftId),
       async () => {
-        // The chosen account (if any) is checked first, like any other id of an endpoint.
-        const chosen = args.account === undefined ? undefined : byId(args.account);
         if (args.draftId !== undefined) {
           const hasContent =
             args.to.length > 0 ||
@@ -100,8 +97,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
             );
           }
           const ref = decodeMessageId(args.draftId);
-          if (chosen !== undefined) assertOwnAccount(chosen, ref.account);
-          const writer = writerOf(ref.account);
+          const writer = writerOf(accountOfId(ref.account, args.account).key);
           // The stored draft is read back whole, attachments included, and rebuilt.
           return runHeavy(ctx.mcpReq.signal, async () => jsonResult(await writer.sendDraft(ref)));
         }
@@ -147,7 +143,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
     named({
       title: 'Reply to an email',
       description: `Replies to a message in its conversation: threading headers, a "Re:" subject and the original quoted. Without to and cc the recipients are the Reply-To or From address of the original (the original's recipients if you sent it); replyAll adds its To and Cc addresses, without your own. get_message shows replyTo (empty when replies go to From), so you can check where a reply goes before sending it. ${IMMEDIATE} Attachments together at most ${ATTACHMENT_LIMIT_MB} MB decoded. ${RETURNS} ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({
+      inputSchema: withUnlistedAccount({
         messageId: messageIdField('reply to'),
         body: compositionFields.body,
         htmlBody: compositionFields.htmlBody,
@@ -164,7 +160,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
     (args, ctx) =>
       run('reply', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
-        const writer = writerOf(ref.account);
+        const writer = writerOf(accountOfId(ref.account, args.account).key);
         // Without attachments a reply holds only the original's text, each form in BODY_TEXT_LIMIT_BYTES.
         return runHeavyIf(args.attachments.length > 0, ctx.mcpReq.signal, async () =>
           jsonResult(
@@ -188,7 +184,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
     named({
       title: 'Forward an email',
       description: `Forwards a message: your note first, then a "Forwarded message" header block (From, Date, Subject, To) and the original text, with a "Fwd:" subject. The original's attachments go along; they count towards the limit of ${ATTACHMENT_LIMIT_MB} MB together with the attachments you add. ${IMMEDIATE} ${RETURNS} ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({
+      inputSchema: withUnlistedAccount({
         messageId: messageIdField('forward'),
         to: addressListSchema.min(1).describe('Primary recipients; at least one email address.'),
         cc: compositionFields.cc,
@@ -207,7 +203,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
     (args, ctx) =>
       run('forward', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
-        const writer = writerOf(ref.account);
+        const writer = writerOf(accountOfId(ref.account, args.account).key);
         // Always: the original is read back whole, and its attachments go along.
         return runHeavy(ctx.mcpReq.signal, async () =>
           jsonResult(

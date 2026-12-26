@@ -100,6 +100,21 @@ describe('gmailThread', () => {
     });
   });
 
+  it('names only the account the call chose, not every account of the endpoint', async () => {
+    await expect(
+      gmailThread(
+        [gmail('personal', {}, [])],
+        { kind: 'thread', gmailThreadId: THREAD },
+        'plain',
+        true,
+      ),
+    ).rejects.toMatchObject({
+      code: 'not_found',
+      message:
+        'Account personal (personal@example.com) does not have this conversation. The link may come from another account.',
+    });
+  });
+
   it('stops at an account that fails rather than skipping it', async () => {
     const calls: string[] = [];
     const providers = [

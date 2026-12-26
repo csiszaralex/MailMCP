@@ -4,13 +4,18 @@ import type { BodyFormat, MailProvider, MessageDetail, ThreadPage } from '../mai
 
 // A Gmail link names no account (D51): the Gmail accounts of the endpoint are asked in order,
 // and the first that has the conversation or message answers. An account that fails stops the
-// call, so a lookup never silently skips one.
+// call, so a lookup never silently skips one. If the call itself gives an account, that one is
+// the only provider and `chosen` is true, which changes nothing but the not_found text.
 
 /**
  * not_found for a link no searched account has. It names the accounts asked: the link may come
  * from an account that is not connected here, and only the user can tell.
  */
-function notInAnyAccount(providers: readonly MailProvider[], what: string): MailError {
+function notInAnyAccount(
+  providers: readonly MailProvider[],
+  what: string,
+  chosen: boolean,
+): MailError {
   if (providers.length === 0) {
     return new MailError(
       'not_found',
@@ -18,6 +23,12 @@ function notInAnyAccount(providers: readonly MailProvider[], what: string): Mail
     );
   }
   const asked = providers.map((p) => `${p.account.id} (${p.account.address})`).join(', ');
+  if (chosen) {
+    return new MailError(
+      'not_found',
+      `Account ${asked} does not have this ${what}. The link may come from another account.`,
+    );
+  }
   return new MailError(
     'not_found',
     `None of the Gmail accounts on this endpoint has this ${what}: ${asked}. The link may come from an account that is not connected here.`,
@@ -28,6 +39,7 @@ export async function gmailThread(
   providers: readonly MailProvider[],
   web: GmailWebRef,
   format: BodyFormat,
+  chosen = false,
 ): Promise<ThreadPage> {
   for (const provider of providers) {
     let gmailThreadId = web.kind === 'thread' ? web.gmailThreadId : null;
@@ -45,13 +57,14 @@ export async function gmailThread(
       if (!(err instanceof MailError && err.code === 'not_found')) throw err;
     }
   }
-  throw notInAnyAccount(providers, 'conversation');
+  throw notInAnyAccount(providers, 'conversation', chosen);
 }
 
 export async function gmailMessage(
   providers: readonly MailProvider[],
   web: GmailWebRef,
   format: BodyFormat,
+  chosen = false,
 ): Promise<MessageDetail> {
   if (web.kind === 'thread') {
     throw new MailError(
@@ -63,5 +76,5 @@ export async function gmailMessage(
     const hit = await provider.findGmailMessage(web.gmailMessageId);
     if (hit !== null) return provider.getMessage(hit.ref, format);
   }
-  throw notInAnyAccount(providers, 'message');
+  throw notInAnyAccount(providers, 'message', chosen);
 }

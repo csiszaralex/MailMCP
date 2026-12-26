@@ -1,6 +1,8 @@
 import * as z from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { searchAccounts } from '../aggregate/search.js';
+import type { Account } from '../config/types.js';
+import { MailError } from '../errors.js';
 import { decodeCursor, decodeMessageId, decodeThreadId, encodeCursor } from '../ids.js';
 import type { Logger, LogTarget } from '../log.js';
 import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../mail/imap-provider.js';
@@ -58,13 +60,28 @@ function shape(message: MessageSummary, view: View): object {
 export function registerReadTools(server: McpServer, scope: ToolScope, deps: ToolDeps): void {
   const single = singleAccount(scope) !== undefined;
   const named = accountNamer(scope);
-  const { byId, byKey, requestedKey, onlyAccount } = scopeHelpers(scope);
-  /** The provider of the account a message or thread id names. */
-  const providerOf = (accountKey: string): MailProvider => deps.providerFor(byKey(accountKey).key);
+  const { byId, requestedKey, onlyAccount, accountOfId } = scopeHelpers(scope);
+  /** The provider of the account a message or thread id names; a given account must be the same. */
+  const providerOf = (accountKey: string, requested: string | undefined): MailProvider =>
+    deps.providerFor(accountOfId(accountKey, requested).key);
   const run = toolRunner(deps.log);
-  /** The endpoint's Gmail accounts, in config order: where a Gmail link is looked up (D51). */
-  const gmailProviders = (): MailProvider[] =>
-    scope.accounts.filter((a) => a.provider === 'gmail').map((a) => deps.providerFor(a.key));
+  /**
+   * Where a Gmail link is looked up (D51): the endpoint's Gmail accounts, in config order, or only
+   * the given account. The link fits no other kind of account, so giving one is a conflict.
+   */
+  const gmailAccounts = (requested: string | undefined): Account[] => {
+    if (requested === undefined) return scope.accounts.filter((a) => a.provider === 'gmail');
+    const account = byId(requested);
+    if (account.provider !== 'gmail') {
+      throw new MailError(
+        'invalid_argument',
+        `Account "${account.id}" is not a Gmail account, so a Gmail link cannot be looked up in it.`,
+      );
+    }
+    return [account];
+  };
+  const providersOf = (accounts: readonly Account[]): MailProvider[] =>
+    accounts.map((a) => deps.providerFor(a.key));
   const accountTarget = (requested: string | undefined): LogTarget => ({
     account: requestedKey(requested),
     id: null,
@@ -167,7 +184,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     named({
       title: 'Get a message',
       description: `Returns one message with its attachment list. format: plain (default), html, metadata or raw. ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({
+      inputSchema: withUnlistedAccount({
         messageId: z.string().describe(`A message id. ${GMAIL_LINK_NOTE}`),
         format: formatSchema,
       }),
@@ -175,15 +192,17 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     }),
     (args, ctx) =>
       run('get_message', messageTarget(args.messageId), async () => {
-        // An invalid or foreign id fails here, before the call waits for the heavy slot.
+        // An invalid or foreign id or account fails here, before the call waits for the heavy slot.
         const web = parseGmailWebRef(args.messageId);
         let load: () => Promise<MessageDetail>;
         if (web === null) {
           const ref = decodeMessageId(args.messageId);
-          const provider = providerOf(ref.account);
+          const provider = providerOf(ref.account, args.account);
           load = () => provider.getMessage(ref, args.format);
         } else {
-          load = () => gmailMessage(gmailProviders(), web, args.format);
+          const accounts = gmailAccounts(args.account);
+          const chosen = args.account !== undefined;
+          load = () => gmailMessage(providersOf(accounts), web, args.format, chosen);
         }
         return runHeavyIf(args.format === 'raw', ctx.mcpReq.signal, async () =>
           jsonResult(await load()),
@@ -196,7 +215,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     named({
       title: 'Get a conversation',
       description: `Returns the messages of a conversation in chronological order: the newest ${String(THREAD_MESSAGE_LIMIT)} at most, with olderOmitted counting the older ones left out. format: plain (default), html or metadata; raw only through get_message. ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({
+      inputSchema: withUnlistedAccount({
         threadId: z.string().describe(`A thread id. ${GMAIL_LINK_NOTE}`),
         format: formatSchema,
       }),
@@ -208,10 +227,12 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
         let load: () => Promise<ThreadPage>;
         if (web === null) {
           const ref = decodeThreadId(args.threadId);
-          const provider = providerOf(ref.account);
+          const provider = providerOf(ref.account, args.account);
           load = () => provider.getThread(ref, args.format);
         } else {
-          load = () => gmailThread(gmailProviders(), web, args.format);
+          const accounts = gmailAccounts(args.account);
+          const chosen = args.account !== undefined;
+          load = () => gmailThread(providersOf(accounts), web, args.format, chosen);
         }
         // Up to THREAD_MESSAGE_LIMIT bodies of BODY_TEXT_LIMIT_BYTES each. metadata fetches no body,
         // and getThread refuses raw before any download.
@@ -225,13 +246,13 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     named({
       title: 'Download an attachment',
       description: `Returns an attachment file (max ${String(ATTACHMENT_LIMIT_BYTES / (1024 * 1024))} MB, the decoded file). Take attachmentId from get_message. ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({ messageId: z.string(), attachmentId: z.string() }),
+      inputSchema: withUnlistedAccount({ messageId: z.string(), attachmentId: z.string() }),
       annotations: READ_ONLY,
     }),
     (args, ctx) =>
       run('download_attachment', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
-        const provider = providerOf(ref.account);
+        const provider = providerOf(ref.account, args.account);
         // The slot covers the download and the base64 copy below.
         return runHeavy(ctx.mcpReq.signal, async () => {
           const file = await provider.downloadAttachment(ref, args.attachmentId);
@@ -318,13 +339,13 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     named({
       title: 'Get a draft',
       description: `Returns one draft (an id from list_drafts). ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
-      inputSchema: z.object({ draftId: z.string(), format: formatSchema }),
+      inputSchema: withUnlistedAccount({ draftId: z.string(), format: formatSchema }),
       annotations: READ_ONLY,
     }),
     (args, ctx) =>
       run('get_draft', messageTarget(args.draftId), async () => {
         const ref = decodeMessageId(args.draftId);
-        const provider = providerOf(ref.account);
+        const provider = providerOf(ref.account, args.account);
         // The same getMessage as get_message, so raw takes the slot here too.
         return runHeavyIf(args.format === 'raw', ctx.mcpReq.signal, async () =>
           jsonResult(await provider.getMessage(ref, args.format)),
