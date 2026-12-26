@@ -6,6 +6,24 @@ import type { BodyFormat, MailProvider, MessageDetail, ThreadPage } from '../mai
 // and the first that has the conversation or message answers. An account that fails stops the
 // call, so a lookup never silently skips one.
 
+/**
+ * not_found for a link no searched account has. It names the accounts asked: the link may come
+ * from an account that is not connected here, and only the user can tell.
+ */
+function notInAnyAccount(providers: readonly MailProvider[], what: string): MailError {
+  if (providers.length === 0) {
+    return new MailError(
+      'not_found',
+      `This endpoint has no Gmail account to look up the ${what} in.`,
+    );
+  }
+  const asked = providers.map((p) => `${p.account.id} (${p.account.address})`).join(', ');
+  return new MailError(
+    'not_found',
+    `None of the Gmail accounts on this endpoint has this ${what}: ${asked}. The link may come from an account that is not connected here.`,
+  );
+}
+
 export async function gmailThread(
   providers: readonly MailProvider[],
   web: GmailWebRef,
@@ -27,7 +45,7 @@ export async function gmailThread(
       if (!(err instanceof MailError && err.code === 'not_found')) throw err;
     }
   }
-  throw new MailError('not_found', 'No Gmail account on this endpoint has this conversation.');
+  throw notInAnyAccount(providers, 'conversation');
 }
 
 export async function gmailMessage(
@@ -45,5 +63,5 @@ export async function gmailMessage(
     const hit = await provider.findGmailMessage(web.gmailMessageId);
     if (hit !== null) return provider.getMessage(hit.ref, format);
   }
-  throw new MailError('not_found', 'No Gmail account on this endpoint has this message.');
+  throw notInAnyAccount(providers, 'message');
 }
