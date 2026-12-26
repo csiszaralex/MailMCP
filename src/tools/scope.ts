@@ -15,7 +15,7 @@ export interface ToolScope {
 
 /**
  * An account as the model reads it (D52): id, address, provider, level and the owner's
- * description. The account parameters and the server instructions both use it.
+ * description, for the server instructions.
  */
 export function accountSummary(account: Account): string {
   const kind = account.provider === 'gmail' ? 'Gmail' : 'IMAP';
@@ -23,20 +23,22 @@ export function accountSummary(account: Account): string {
   return `${account.id} = ${account.address} (${kind}, ${account.level})${what}`;
 }
 
+/**
+ * The same whatever the accounts' settings are (D75): claude.ai ties "Always allow" to the tool
+ * and top-level parameter descriptions. The enum lists the ids.
+ */
+export const ACCOUNT_PARAM_DESCRIPTION = 'Account id, as list_accounts lists them.';
+
 export function accountIdSchema(accounts: readonly Account[]) {
   const [first, ...rest] = accounts.map((a) => a.id);
   if (first === undefined) throw new Error('at least one account is required');
-  return z
-    .enum([first, ...rest])
-    .describe(
-      `Account id, as list_accounts lists them: ${accounts.map(accountSummary).join('; ')}.`,
-    );
+  return z.enum([first, ...rest]).describe(ACCOUNT_PARAM_DESCRIPTION);
 }
 
 /**
  * On a per-account endpoint, puts the account into a tool's title and description (D53): a client
  * that has one connector per account lists the same tools for each, and asks for permission by
- * tool. The shared endpoint names the accounts in the account parameters, so its texts stay.
+ * tool. The shared endpoint takes the account as a parameter, so its titles and descriptions stay.
  */
 export function accountNamer(
   scope: ToolScope,

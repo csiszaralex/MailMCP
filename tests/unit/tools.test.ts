@@ -691,12 +691,12 @@ describe('account descriptions (D52)', () => {
     );
   });
 
-  it('describes every account in the account parameter and in list_accounts', async () => {
+  it('lists the ids in the account parameter and describes the accounts in list_accounts', async () => {
     const client = await describedClient();
     const search = (await client.listTools()).tools.find((t) => t.name === 'search');
     expect(search?.inputSchema.properties?.account).toMatchObject({
-      description:
-        'Account id, as list_accounts lists them: a = a@example.org (IMAP, read): Bookings and guests; b = b@example.org (IMAP, read).',
+      enum: ['a', 'b'],
+      description: 'Account id, as list_accounts lists them.',
     });
     const listed = await client.callTool({ name: 'list_accounts', arguments: {} });
     expect(JSON.parse(textOf(listed)) as object).toEqual([
@@ -713,7 +713,7 @@ describe('account descriptions (D52)', () => {
 });
 
 describe('the account of a per-account endpoint (D53)', () => {
-  // The send level registers every tool; descriptions stay out of the tool texts (D52 has them).
+  // The send level registers every tool; account descriptions stay out of the tool texts (D75).
   const FULL: Account[] = [
     { ...account('a'), level: 'send', description: 'Bookings and guests' },
     { ...account('b'), level: 'send' },

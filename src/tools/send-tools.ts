@@ -17,6 +17,7 @@ import { runHeavy, runHeavyIf } from './heavy.js';
 import type { ToolDeps } from './read-tools.js';
 import { jsonResult, toolRunner, UNTRUSTED_NOTE } from './result.js';
 import {
+  ACCOUNT_PARAM_DESCRIPTION,
   accountIdSchema,
   accountNamer,
   accountsAllowing,
@@ -119,16 +120,15 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
   if (scoped) {
     server.registerTool('send', { ...sendMeta, inputSchema: z.object(sendFields) }, handleSend);
   } else {
-    const account = accountIdSchema(allowed);
     server.registerTool(
       'send',
       {
         ...sendMeta,
         inputSchema: z.object({
           ...sendFields,
-          account: account
+          account: accountIdSchema(allowed)
             .describe(
-              `${account.description ?? ''} Required for a new mail; with draftId it must match the draft's account.`,
+              `${ACCOUNT_PARAM_DESCRIPTION} Required for a new mail; with draftId it must match the draft's account.`,
             )
             .optional(),
         }),
