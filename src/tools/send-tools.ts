@@ -39,7 +39,7 @@ const RETURNS =
   'Returns the Message-ID header, the to, cc and bcc addresses it went to, the id of the copy in the Sent folder (null on Gmail, which keeps its own) and any warnings.';
 
 const messageIdField = (what: string) =>
-  z.string().describe(`Id of the message to ${what}, from search or read_message.`);
+  z.string().describe(`Id of the message to ${what}, from search or get_message.`);
 
 const nonEmpty = (list: string[] | undefined): string[] | undefined =>
   list === undefined || list.length === 0 ? undefined : list;
