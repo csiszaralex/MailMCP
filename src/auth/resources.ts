@@ -9,22 +9,27 @@ export const PROTECTED_RESOURCE_METADATA_PREFIX = '/.well-known/oauth-protected-
 /** The MCP endpoint that reaches every account. */
 export const MCP_PATH = '/mcp';
 
-/** The MCP endpoint of one account. */
-export function accountMcpPath(accountId: string): string {
-  return `${MCP_PATH}/${accountId}`;
+/** The path of the endpoint with this slug (D61). */
+export function endpointPath(slug: string): string {
+  return `${MCP_PATH}/${slug}`;
+}
+
+/**
+ * The resource identifier of an endpoint path (D33). It is built from the configured public
+ * origin, never from a request URL.
+ */
+export function resourceUrl(publicUrl: URL, path: string): string {
+  return `${publicUrl.origin}${path}`;
 }
 
 /** The OAuth endpoints, as the metadata names them and the routes serve them. */
 export const AUTHORIZE_PATH = '/authorize';
 export const TOKEN_PATH = '/token';
 
-/**
- * Every MCP endpoint path and its resource identifier (D33). The identifier is built from the
- * configured public origin, never from a request URL.
- */
+/** Every MCP endpoint path and its resource identifier; an account's id is its endpoint's slug. */
 export function resourceUrls(publicUrl: URL, accountIds: readonly string[]): Map<string, string> {
-  const paths = [MCP_PATH, ...accountIds.map(accountMcpPath)];
-  return new Map(paths.map((path) => [path, `${publicUrl.origin}${path}`]));
+  const paths = [MCP_PATH, ...accountIds.map(endpointPath)];
+  return new Map(paths.map((path) => [path, resourceUrl(publicUrl, path)]));
 }
 
 /** RFC 8414 metadata of the built-in authorization server. */

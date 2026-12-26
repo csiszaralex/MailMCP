@@ -8,7 +8,7 @@ import {
   requireBearerAuth,
 } from '@modelcontextprotocol/server';
 import {
-  accountMcpPath,
+  endpointPath,
   AUTHORIZATION_SERVER_METADATA_PATH,
   MCP_PATH,
   PROTECTED_RESOURCE_METADATA_PREFIX,
@@ -81,7 +81,7 @@ export function createApp(accounts: readonly Account[], deps: ToolDeps, options:
       }),
     ],
     ...accounts.map((account): [string, McpHandler] => [
-      accountMcpPath(account.id),
+      endpointPath(account.id),
       createMcpHandler(
         () => buildMcpServer({ accounts: [account], builtIn: false, name: account.name }, deps),
         { maxRequestBodySize: MAX_REQUEST_BODY_BYTES },
@@ -127,7 +127,7 @@ export function createApp(accounts: readonly Account[], deps: ToolDeps, options:
   app.all(MCP_PATH, (c) => endpoints.get(MCP_PATH)?.(c.req.raw) ?? c.notFound());
   // An unknown account answers 404 before the token is looked at.
   app.all(`${MCP_PATH}/:accountId`, (c) => {
-    const serve = endpoints.get(accountMcpPath(c.req.param('accountId')));
+    const serve = endpoints.get(endpointPath(c.req.param('accountId')));
     return serve === undefined ? c.notFound() : serve(c.req.raw);
   });
   app.notFound((c) => c.text('Not found', 404));

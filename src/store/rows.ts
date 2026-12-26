@@ -14,6 +14,24 @@ export function text(row: Row, name: string): string {
   return value;
 }
 
+export function textOrNull(row: Row, name: string): string | null {
+  return field(row, name) === null ? null : text(row, name);
+}
+
+/** A text column that holds one of `values`. The error leaves the stored text out. */
+export function oneOf<T extends string>(row: Row, name: string, values: readonly T[]): T {
+  const value = text(row, name);
+  const known = values.find((candidate) => candidate === value);
+  if (known === undefined) throw new Error(`Store column ${name} has an unknown value.`);
+  return known;
+}
+
+export function blob(row: Row, name: string): Uint8Array {
+  const value = field(row, name);
+  if (!(value instanceof Uint8Array)) throw new Error(`Store column ${name} is not a blob.`);
+  return value;
+}
+
 export function int(row: Row, name: string): number {
   const value = field(row, name);
   if (typeof value !== 'number' || !Number.isInteger(value)) {

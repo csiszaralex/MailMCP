@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertLevel, levelAllows } from '../../src/config/levels.js';
+import { assertLevel, effectiveLevel, levelAllows } from '../../src/config/levels.js';
 import { testAccount } from './account-fixture.js';
 
 const account = testAccount({ key: 'k1', id: 'personal', level: 'send' });
@@ -10,6 +10,25 @@ describe('levelAllows', () => {
     expect(levelAllows('draft', 'draft')).toBe(true);
     expect(levelAllows('draft', 'send')).toBe(false);
     expect(levelAllows('read', 'draft')).toBe(false);
+  });
+});
+
+describe('effectiveLevel', () => {
+  it.each([
+    ['read', null, null],
+    ['read', 'read', 'read'],
+    ['read', 'draft', 'read'],
+    ['read', 'send', 'read'],
+    ['draft', null, null],
+    ['draft', 'read', 'read'],
+    ['draft', 'draft', 'draft'],
+    ['draft', 'send', 'draft'],
+    ['send', null, null],
+    ['send', 'read', 'read'],
+    ['send', 'draft', 'draft'],
+    ['send', 'send', 'send'],
+  ] as const)('limit %s and own %s give %s', (limit, own, expected) => {
+    expect(effectiveLevel(limit, own)).toBe(expected);
   });
 });
 
