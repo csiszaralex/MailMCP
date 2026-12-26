@@ -62,6 +62,7 @@ export function loadConfig(
       provider: entry.provider,
       level: entry.level,
       signature: entry.signature,
+      description: entry.description,
       imap: entry.provider === 'gmail' ? GMAIL_IMAP : entry.imap,
       smtp: entry.provider === 'gmail' ? GMAIL_SMTP : entry.smtp,
       mailboxes: entry.mailboxes ?? {},

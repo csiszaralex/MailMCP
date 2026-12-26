@@ -69,7 +69,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     'list_accounts',
     {
       title: 'List mail accounts',
-      description: `Lists the mail accounts available on this endpoint with their access level. ${UNTRUSTED_NOTE}`,
+      description: `Lists the mail accounts available on this endpoint with their access level and, when the owner gave one, what each is for. ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({}),
       annotations: READ_ONLY,
     },
@@ -82,6 +82,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
               address: a.address,
               provider: a.provider,
               level: a.level,
+              description: a.description ?? null,
             })),
           ),
         ),

@@ -40,6 +40,7 @@ function testAccount(
     provider: 'imap',
     level: 'read',
     signature: undefined,
+    description: undefined,
     imap: { host, port: imapPort },
     smtp: { host, port: smtpPort },
     mailboxes: {},

@@ -10,6 +10,7 @@ const account: Account = {
   provider: 'gmail',
   level: 'send',
   signature: undefined,
+  description: undefined,
   imap: { host: 'imap.example.com', port: 993 },
   smtp: { host: 'smtp.example.com', port: 465 },
   mailboxes: {},

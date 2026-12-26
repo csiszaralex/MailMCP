@@ -27,6 +27,7 @@ const ACCOUNT: Account = {
   provider: 'imap',
   level: 'read',
   signature: undefined,
+  description: undefined,
   imap: { host: 'mail.example.org', port: 993 },
   smtp: { host: 'mail.example.org', port: 465 },
   mailboxes: {},

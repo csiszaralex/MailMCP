@@ -16,6 +16,8 @@ export interface Account {
   provider: 'gmail' | 'imap';
   level: AccessLevel;
   signature: string | undefined;
+  /** What the account is for, in the owner's words (D52). */
+  description: string | undefined;
   imap: Endpoint;
   smtp: Endpoint;
   mailboxes: MailboxOverrides;

@@ -6,6 +6,7 @@ accounts:
     address: personal@example.com # your Gmail or Google Workspace address
     provider: gmail # IMAP/SMTP hosts are filled in automatically
     level: send # read | draft | send
+    description: Personal mail, orders and subscriptions # optional, one line: what the account is for
     signature: |
       Cheers,
       Alex
@@ -15,4 +16,5 @@ accounts:
     imap: { host: mail.example.org, port: 993 }
     smtp: { host: mail.example.org, port: 465 }
     level: draft
+    description: Company mailbox, customer enquiries
     # mailboxes: { junk: Spam } # only if the server lacks SPECIAL-USE flags
