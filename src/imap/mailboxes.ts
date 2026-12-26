@@ -23,14 +23,13 @@ export async function resolveMailbox(
     case 'path':
       return selector.path;
     case 'special': {
-      const key = OVERRIDE_KEY[selector.use];
-      const override = overrides[key];
+      const override = overrides[OVERRIDE_KEY[selector.use]];
       if (override !== undefined) return override;
       const match = (await client.list()).find((box) => box.specialUse === selector.use);
       if (match !== undefined) return match.path;
       throw new MailError(
         'mailbox_not_found',
-        `No ${selector.use} mailbox found on the server; set mailboxes.${key} for this account in accounts.yaml.`,
+        `No ${selector.use} folder found: the mail server marks no folder of this account as ${selector.use}.`,
       );
     }
   }

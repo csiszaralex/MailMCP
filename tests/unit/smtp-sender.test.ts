@@ -79,21 +79,22 @@ describe('tlsSmtpSender', () => {
     expect(err?.cause).toBeInstanceOf(Error);
   });
 
-  it('looks the password up by the account key', async () => {
-    const asked: string[] = [];
+  it('looks the password up with the very account object of the call', async () => {
+    const asked: Account[] = [];
     // Throwing after recording ends the call before any connection is opened.
-    const passwordFor = (accountKey: string): string => {
-      asked.push(accountKey);
+    const passwordFor = (asking: Account): string => {
+      asked.push(asking);
       throw new Error('no password');
     };
-    const account = testAccount({ key: 'k1', id: 'office' });
+    const account = testAccount({ key: 'k1', connectionKey: 'c1', id: 'office' });
     await expect(
       tlsSmtpSender(passwordFor, false)(account, Buffer.from('x'), {
         from: 'a@example.org',
         to: [],
       }),
     ).rejects.toThrow('no password');
-    expect(asked).toEqual(['k1']);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toBe(account);
   });
 });
 

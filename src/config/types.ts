@@ -13,7 +13,10 @@ export interface ServerAddress {
 export interface Account {
   /** Internal key: never changes, never shown. Message, thread and cursor ids carry it (D54). */
   key: string;
-  /** Meant to change whenever the connection or the password changes; nothing uses it yet. */
+  /**
+   * Meant to change whenever the connection or the password changes. ImapPool keys connections and
+   * login back-offs by it, so an old and a new version of an account never share either (D66).
+   */
   connectionKey: string;
   /** The id the AI uses; the owner can change it. */
   id: string;
@@ -35,8 +38,11 @@ export interface Account {
   mailboxes: MailboxOverrides;
 }
 
-/** An account's IMAP/SMTP password. Kept out of Account, so code that gets accounts never holds it. */
-export type PasswordLookup = (accountKey: string) => string;
+/**
+ * An account's IMAP/SMTP password. Kept out of Account, so code that gets accounts never holds it.
+ * It takes the account object, not a key, so a lookup can tell an old version from the new one.
+ */
+export type PasswordLookup = (account: Account) => string;
 
 export interface Config {
   accounts: Account[];

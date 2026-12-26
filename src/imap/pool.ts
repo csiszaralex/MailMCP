@@ -4,7 +4,7 @@ import { errorClass, stderrConnectionLogger, type ConnectionLogger } from '../lo
 import { IDLE_CLOSE_MS, type ImapClient, type ImapClientFactory } from './client.js';
 
 /**
- * After the server rejected a login, new connects for that account are refused for this long:
+ * After the server rejected a login, new connects with that connectionKey are refused for this long:
  * retrying a wrong password on every tool call risks a lockout at the provider.
  */
 export const AUTH_BACKOFF_MS = 5 * 60_000;
@@ -18,7 +18,7 @@ const TRANSIENT_LOGIN_CODES = new Set(['UNAVAILABLE', 'INUSE', 'LIMIT', 'SERVERB
  * other refusal (AUTHENTICATIONFAILED, or no code at all as GreenMail sends) counts as rejected
  * credentials, so a server without response codes still gets the back-off.
  */
-function isCredentialRejection(err: Error): boolean {
+export function isCredentialRejection(err: Error): boolean {
   if (!('authenticationFailed' in err) || err.authenticationFailed !== true) return false;
   const { responseStatus, serverResponseCode } = errorClass(err);
   if (responseStatus === 'BAD') return false;
@@ -28,6 +28,8 @@ function isCredentialRejection(err: Error): boolean {
 class PoolEntry {
   active = 0;
   broken = false;
+  /** The account changed or is gone: close after the last running operation, not after idleMs. */
+  retired = false;
   /** The connect failed because the server rejected the credentials. */
   authFailed = false;
   timer: NodeJS.Timeout | undefined;
@@ -70,10 +72,11 @@ class PoolEntry {
   }
 }
 
-/** One IMAP connection per account, opened on demand and closed after idleMs without use. */
+/** One IMAP connection per connectionKey, opened on demand and closed after idleMs without use. */
 export class ImapPool {
+  /** By connectionKey. */
   readonly #entries = new Map<string, PoolEntry>();
-  /** Account key to the time (ms since epoch) until which a login is not retried. */
+  /** connectionKey to the time (ms since epoch) until which a login is not retried. */
   readonly #loginBlockedUntil = new Map<string, number>();
 
   constructor(
@@ -91,7 +94,7 @@ export class ImapPool {
         client = await entry.client;
       } catch (err) {
         if (entry.authFailed) {
-          this.#loginBlockedUntil.set(account.key, Date.now() + AUTH_BACKOFF_MS);
+          this.#loginBlockedUntil.set(account.connectionKey, Date.now() + AUTH_BACKOFF_MS);
         }
         throw err;
       }
@@ -101,8 +104,22 @@ export class ImapPool {
         if (!client.usable) entry.broken = true;
       }
     } finally {
-      this.#release(account.key, entry);
+      this.#release(account.connectionKey, entry);
     }
+  }
+
+  /**
+   * For a connectionKey no current account has any more (D66): forgets its login back-off and logs
+   * out its connection, at once or after the last running operation. Until then the entry stays in
+   * the map, so requests still holding the old account share that connection. One that comes later
+   * opens a connection of its own, which closes after idleMs as usual.
+   */
+  retire(connectionKey: string): void {
+    this.#loginBlockedUntil.delete(connectionKey);
+    const entry = this.#entries.get(connectionKey);
+    if (entry === undefined) return;
+    entry.retired = true;
+    if (entry.active === 0) this.#close(connectionKey, entry);
   }
 
   async closeAll(): Promise<void> {
@@ -117,11 +134,11 @@ export class ImapPool {
   }
 
   #assertLoginAllowed(account: Account): void {
-    const until = this.#loginBlockedUntil.get(account.key);
+    const until = this.#loginBlockedUntil.get(account.connectionKey);
     if (until === undefined) return;
     const waitMs = until - Date.now();
     if (waitMs <= 0) {
-      this.#loginBlockedUntil.delete(account.key);
+      this.#loginBlockedUntil.delete(account.connectionKey);
       return;
     }
     throw new MailError(
@@ -131,7 +148,7 @@ export class ImapPool {
   }
 
   #acquire(account: Account): PoolEntry {
-    const existing = this.#entries.get(account.key);
+    const existing = this.#entries.get(account.connectionKey);
     if (existing !== undefined && !existing.broken) {
       clearTimeout(existing.timer);
       existing.timer = undefined;
@@ -140,23 +157,37 @@ export class ImapPool {
     }
     const entry = new PoolEntry(this.connect, account, this.logError);
     entry.active = 1;
-    this.#entries.set(account.key, entry);
+    this.#entries.set(account.connectionKey, entry);
     return entry;
   }
 
-  #release(accountKey: string, entry: PoolEntry): void {
+  #release(connectionKey: string, entry: PoolEntry): void {
     entry.active -= 1;
     if (entry.active > 0) return;
     if (entry.broken) {
-      if (this.#entries.get(accountKey) === entry) this.#entries.delete(accountKey);
+      this.#forget(connectionKey, entry);
+      return;
+    }
+    if (entry.retired) {
+      this.#close(connectionKey, entry);
       return;
     }
     entry.timer = setTimeout(() => {
       if (entry.active > 0) return;
-      if (this.#entries.get(accountKey) === entry) this.#entries.delete(accountKey);
-      void logoutEntry(entry);
+      this.#close(connectionKey, entry);
     }, this.idleMs);
     entry.timer.unref();
+  }
+
+  #close(connectionKey: string, entry: PoolEntry): void {
+    clearTimeout(entry.timer);
+    this.#forget(connectionKey, entry);
+    void logoutEntry(entry);
+  }
+
+  /** Leaves the map alone when a newer entry has already replaced this one. */
+  #forget(connectionKey: string, entry: PoolEntry): void {
+    if (this.#entries.get(connectionKey) === entry) this.#entries.delete(connectionKey);
   }
 }
 

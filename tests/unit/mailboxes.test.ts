@@ -40,12 +40,13 @@ describe('resolveMailbox', () => {
     ).toBe('Old');
     const result = resolveMailbox(gmail, { kind: 'special', use: '\\Archive' }, {});
     await expect(result).rejects.toMatchObject({ code: 'mailbox_not_found' });
-    await expect(result).rejects.toThrow('mailboxes.archive');
+    await expect(result).rejects.toThrow('\\Archive');
   });
 
-  it('explains how to fix a missing special mailbox', async () => {
+  it('names the folder and not accounts.yaml when a special folder is missing', async () => {
     const result = resolveMailbox(gmail, { kind: 'special', use: '\\Junk' }, {});
     await expect(result).rejects.toBeInstanceOf(MailError);
-    await expect(result).rejects.toThrow('mailboxes.junk');
+    await expect(result).rejects.toThrow('\\Junk');
+    await expect(result).rejects.not.toThrow(/accounts\.yaml|mailboxes\./);
   });
 });

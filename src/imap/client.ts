@@ -110,10 +110,10 @@ export function imapConnectionOptions(
   };
 }
 
-/** The production factory: TLS connections, passwords from the lookup loadConfig built. */
+/** The production factory: TLS connections, passwords from the given lookup. */
 export function tlsConnector(passwordFor: PasswordLookup, debug: boolean): ImapClientFactory {
   return async (account) => {
-    const client = new ImapFlow(imapConnectionOptions(account, passwordFor(account.key), debug));
+    const client = new ImapFlow(imapConnectionOptions(account, passwordFor(account), debug));
     await client.connect();
     return client;
   };
