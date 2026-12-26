@@ -1,6 +1,7 @@
 import { base32Decode } from '../auth/totp.js';
 import { parsePasswordHash, type PasswordHash } from '../auth/password.js';
 import { MailError } from '../errors.js';
+import { DATA_KEY_BYTES } from '../store/secret-box.js';
 import { DEFAULT_DATA_DIR } from '../store/store.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -131,6 +132,20 @@ function parseTotpSecret(value: string): Buffer {
     );
   }
   return secret;
+}
+
+/**
+ * MAILMCP_DATA_KEY (D55). Buffer.from skips characters that are not base64 and also takes the
+ * url-safe form, so only a text that encodes back to itself counts. The error never quotes the value.
+ */
+export function parseDataKey(text: string): Buffer {
+  const key = Buffer.from(text, 'base64');
+  if (key.length !== DATA_KEY_BYTES || key.toString('base64') !== text) {
+    throw invalid(
+      `MAILMCP_DATA_KEY must be ${String(DATA_KEY_BYTES)} bytes in base64. Create one with the data-key command.`,
+    );
+  }
+  return key;
 }
 
 export function loadRuntime(env: Env): RuntimeConfig {
