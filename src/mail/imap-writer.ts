@@ -447,7 +447,7 @@ export class ImapMailWriter implements MailWriter {
 
   #ids(path: string, uidValidity: string, uids: number[]): string[] {
     return uids.map((uid) =>
-      encodeMessageId({ account: this.account.id, mailbox: path, uidValidity, uid }),
+      encodeMessageId({ account: this.account.key, mailbox: path, uidValidity, uid }),
     );
   }
 
@@ -492,7 +492,7 @@ export class ImapMailWriter implements MailWriter {
     const uid = appended.uid;
     // The append went to the locked mailbox, so its UIDVALIDITY applies when APPENDUID had none.
     const draftId = encodeMessageId({
-      account: this.account.id,
+      account: this.account.key,
       mailbox: path,
       uidValidity: appended.uidValidity?.toString() ?? uidValidity,
       uid,
@@ -537,7 +537,7 @@ export class ImapMailWriter implements MailWriter {
       if (moved === undefined || uidValidity === undefined) continue;
       messageIds.push(
         encodeMessageId({
-          account: this.account.id,
+          account: this.account.key,
           mailbox: destination,
           uidValidity,
           uid: moved,
@@ -635,7 +635,7 @@ export class ImapMailWriter implements MailWriter {
       // APPENDUID carries both; without it the copy is stored but has no id.
       if (appended.uid === undefined || appended.uidValidity === undefined) return null;
       return encodeMessageId({
-        account: this.account.id,
+        account: this.account.key,
         mailbox: path,
         uidValidity: appended.uidValidity.toString(),
         uid: appended.uid,

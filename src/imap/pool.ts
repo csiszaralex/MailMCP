@@ -54,7 +54,7 @@ class PoolEntry {
         this.broken = true;
         if (errorLogged) return;
         errorLogged = true;
-        logError({ event: 'connection_error', account: account.id, error: errorClass(err) });
+        logError({ event: 'connection_error', account: account.key, error: errorClass(err) });
       });
       return client;
     } catch (err) {
@@ -73,7 +73,7 @@ class PoolEntry {
 /** One IMAP connection per account, opened on demand and closed after idleMs without use. */
 export class ImapPool {
   readonly #entries = new Map<string, PoolEntry>();
-  /** Account id to the time (ms since epoch) until which a login is not retried. */
+  /** Account key to the time (ms since epoch) until which a login is not retried. */
   readonly #loginBlockedUntil = new Map<string, number>();
 
   constructor(
@@ -91,7 +91,7 @@ export class ImapPool {
         client = await entry.client;
       } catch (err) {
         if (entry.authFailed) {
-          this.#loginBlockedUntil.set(account.id, Date.now() + AUTH_BACKOFF_MS);
+          this.#loginBlockedUntil.set(account.key, Date.now() + AUTH_BACKOFF_MS);
         }
         throw err;
       }
@@ -101,7 +101,7 @@ export class ImapPool {
         if (!client.usable) entry.broken = true;
       }
     } finally {
-      this.#release(account.id, entry);
+      this.#release(account.key, entry);
     }
   }
 
@@ -117,11 +117,11 @@ export class ImapPool {
   }
 
   #assertLoginAllowed(account: Account): void {
-    const until = this.#loginBlockedUntil.get(account.id);
+    const until = this.#loginBlockedUntil.get(account.key);
     if (until === undefined) return;
     const waitMs = until - Date.now();
     if (waitMs <= 0) {
-      this.#loginBlockedUntil.delete(account.id);
+      this.#loginBlockedUntil.delete(account.key);
       return;
     }
     throw new MailError(
@@ -131,7 +131,7 @@ export class ImapPool {
   }
 
   #acquire(account: Account): PoolEntry {
-    const existing = this.#entries.get(account.id);
+    const existing = this.#entries.get(account.key);
     if (existing !== undefined && !existing.broken) {
       clearTimeout(existing.timer);
       existing.timer = undefined;
@@ -140,20 +140,20 @@ export class ImapPool {
     }
     const entry = new PoolEntry(this.connect, account, this.logError);
     entry.active = 1;
-    this.#entries.set(account.id, entry);
+    this.#entries.set(account.key, entry);
     return entry;
   }
 
-  #release(accountId: string, entry: PoolEntry): void {
+  #release(accountKey: string, entry: PoolEntry): void {
     entry.active -= 1;
     if (entry.active > 0) return;
     if (entry.broken) {
-      if (this.#entries.get(accountId) === entry) this.#entries.delete(accountId);
+      if (this.#entries.get(accountKey) === entry) this.#entries.delete(accountKey);
       return;
     }
     entry.timer = setTimeout(() => {
       if (entry.active > 0) return;
-      if (this.#entries.get(accountId) === entry) this.#entries.delete(accountId);
+      if (this.#entries.get(accountKey) === entry) this.#entries.delete(accountKey);
       void logoutEntry(entry);
     }, this.idleMs);
     entry.timer.unref();

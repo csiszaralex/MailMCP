@@ -17,6 +17,7 @@ import {
 } from '../../src/mail/compose.js';
 import type { Address } from '../../src/mail/types.js';
 import type { OutgoingAttachment } from '../../src/mail/write-types.js';
+import { testAccount } from './account-fixture.js';
 
 const alice: Address = { name: 'Alice', address: 'alice@example.org' };
 const bob: Address = { name: 'Bob', address: 'bob@example.org' };
@@ -50,19 +51,7 @@ function spec(overrides: Partial<MimeSpec> = {}): MimeSpec {
 }
 
 function account(address: string): Account {
-  return {
-    id: 'acc',
-    owner: 'alex',
-    address,
-    username: address,
-    provider: 'imap',
-    level: 'send',
-    signature: undefined,
-    description: undefined,
-    imap: { host: 'imap.example.org', port: 993 },
-    smtp: { host: 'smtp.example.org', port: 465 },
-    mailboxes: {},
-  };
+  return testAccount({ address, username: address });
 }
 
 const pdfAttachment: OutgoingAttachment = {

@@ -193,7 +193,7 @@ function threadMails(to: string, prefix: string, count: number, bytes: number): 
 function threadIdOf(account: Account, prefix: string): string {
   return encodeThreadId({
     kind: 'references',
-    account: account.id,
+    account: account.key,
     mailbox: 'INBOX',
     rootMessageId: rootIdOf(prefix),
   });
@@ -229,7 +229,7 @@ async function idsBySubject(
   const ids = new Map<string, string>();
   for await (const msg of client.fetch('1:*', { uid: true, envelope: true })) {
     const ref = {
-      account: account.id,
+      account: account.key,
       mailbox: path,
       uidValidity: String(mailbox.uidValidity),
       uid: msg.uid,

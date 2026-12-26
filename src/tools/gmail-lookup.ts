@@ -37,7 +37,7 @@ export async function gmailThread(
     if (gmailThreadId === null) continue;
     try {
       return await provider.getThread(
-        { kind: 'gmail', account: provider.account.id, gmailThreadId },
+        { kind: 'gmail', account: provider.account.key, gmailThreadId },
         format,
       );
     } catch (err) {

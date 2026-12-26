@@ -51,7 +51,8 @@ const imapAccountSchema = z.strictObject({
 });
 
 export const configFileSchema = z.strictObject({
-  owner: z.string().min(1),
+  /** No longer used; accepted so that existing files still load (D58). */
+  owner: z.string().optional(),
   accounts: z
     .array(z.discriminatedUnion('provider', [gmailAccountSchema, imapAccountSchema]))
     .min(1),

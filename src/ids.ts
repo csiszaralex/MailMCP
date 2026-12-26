@@ -2,9 +2,12 @@ import * as z from 'zod';
 import { parseJsonText } from './boundary.js';
 import { MailError } from './errors.js';
 
-// Ids are opaque to clients: base64url(JSON) with short keys and a version tag.
+// Ids are opaque to clients: base64url(JSON) with short keys and a version tag. They carry the
+// account's internal key, not its AI id, so they survive a rename and never reach another account
+// that took over the old id (D54).
 
 export interface MessageRef {
+  /** Account.key */
   account: string;
   mailbox: string;
   /** IMAP UIDVALIDITY as a decimal string (it is a bigint in imapflow). */
@@ -12,6 +15,7 @@ export interface MessageRef {
   uid: number;
 }
 
+/** `account` is Account.key. */
 export type ThreadRef =
   | { kind: 'gmail'; account: string; gmailThreadId: string }
   | { kind: 'references'; account: string; mailbox: string; rootMessageId: string };
@@ -85,6 +89,7 @@ export function decodeThreadId(id: string): ThreadRef {
     : { kind: 'references', account: wire.a, mailbox: wire.m, rootMessageId: wire.r };
 }
 
+/** Offsets by Account.key. */
 export function encodeCursor(offsets: Record<string, number>): string {
   return encode({ v: 1, o: offsets });
 }

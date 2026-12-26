@@ -13,7 +13,7 @@ import type { Account } from '../../src/config/types.js';
 import type { ImapClient } from '../../src/imap/client.js';
 import { ImapPool } from '../../src/imap/pool.js';
 import { MailError } from '../../src/errors.js';
-import { encodeMessageId } from '../../src/ids.js';
+import { decodeMessageId, decodeThreadId, encodeMessageId } from '../../src/ids.js';
 import {
   ImapMailWriter,
   OLD_DRAFT_KEPT_WARNING,
@@ -26,20 +26,12 @@ import { STORED_MESSAGE_LIMIT_BYTES } from '../../src/mail/stored.js';
 import type { MailProvider } from '../../src/mail/types.js';
 import type { SmtpSend } from '../../src/smtp/sender.js';
 import type { Composition, DraftPatch } from '../../src/mail/write-types.js';
+import { accountNamed } from './account-fixture.js';
 
-const ACCOUNT: Account = {
-  id: 'work',
-  owner: 'alex',
-  address: 'info@example.org',
-  username: 'info@example.org',
-  provider: 'imap',
+const ACCOUNT = accountNamed('work', {
   level: 'draft',
-  signature: undefined,
-  description: undefined,
-  imap: { host: 'mail.example.org', port: 993 },
-  smtp: { host: 'mail.example.org', port: 465 },
   mailboxes: { drafts: 'Drafts', sent: 'Sent', trash: 'Trash' },
-};
+});
 
 const STORED = Buffer.from(
   [
@@ -339,6 +331,27 @@ describe('ImapMailWriter capability checks', () => {
       { add: ['STARRED'], remove: [] },
     );
     expect(fake.calls.filter((c) => CHANGES.includes(c))).toEqual(['messageFlagsAdd']);
+  });
+});
+
+describe('ImapMailWriter account key and AI id (D54)', () => {
+  it('gives new message ids the key', async () => {
+    const renamed: Account = { ...ACCOUNT, key: 'k1', id: 'office' };
+    const fake = fakeWith({ capabilities: ['UIDPLUS', 'MOVE'] });
+    const w = writer(fake, undefined, renamed);
+    const ref = { ...REF, account: 'k1' };
+
+    const draft = await w.createDraft(MESSAGE, undefined);
+    const moved = await w.deleteDraft(ref);
+    const flagged = await w.updateLabels(
+      { kind: 'message', ref },
+      { add: ['STARRED'], remove: [] },
+    );
+    const sent = await w.send(MESSAGE);
+
+    const ids = [draft.draftId, ...moved.messageIds, ...flagged.messageIds, sent.sentCopyId ?? ''];
+    expect(ids.map((id) => decodeMessageId(id).account)).toEqual(['k1', 'k1', 'k1', 'k1']);
+    expect(decodeThreadId(draft.threadId).account).toBe('k1');
   });
 });
 

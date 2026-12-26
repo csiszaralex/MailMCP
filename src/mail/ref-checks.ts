@@ -3,18 +3,16 @@ import { MailError } from '../errors.js';
 import type { MessageRef } from '../ids.js';
 
 /**
- * The id must belong to `account`. The tools pick the provider or writer by the id's own account
- * (after scopeHelpers().inScope in tools/scope.ts), so here this is a second line of defense. The
- * tools also call it directly where a call names an account and an id that may belong to another:
- * send with draftId and create_draft with replyToMessageId. Such arguments conflict, hence
- * invalid_argument; an account the endpoint lacks stays unknown_account (inScope).
+ * The id must belong to `account`: `accountKey` is the key the id carries. The tools pick the
+ * provider or writer by that key (after scopeHelpers().byKey in tools/scope.ts), so here this is a
+ * second line of defense. The tools also call it directly where a call names an account and an id
+ * that may belong to another: send with draftId and create_draft with replyToMessageId. Such
+ * arguments conflict, hence invalid_argument; an account the endpoint lacks stays unknown_account
+ * (byKey). The error leaves out the key, which is never shown (D54).
  */
-export function assertOwnAccount(account: Account, accountId: string): void {
-  if (accountId !== account.id) {
-    throw new MailError(
-      'invalid_argument',
-      `This id belongs to account "${accountId}", not "${account.id}".`,
-    );
+export function assertOwnAccount(account: Account, accountKey: string): void {
+  if (accountKey !== account.key) {
+    throw new MailError('invalid_argument', `This id does not belong to account "${account.id}".`);
   }
 }
 

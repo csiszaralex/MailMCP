@@ -24,6 +24,10 @@ export function errorClass(err: Error): ErrorClass {
 
 export interface LogRecord {
   tool: string;
+  /**
+   * Account.key, not the AI id, so a rename does not split an account's log; null when the call
+   * names no account. For an invalid or foreign id see messageTarget and threadTarget.
+   */
   account: string | null;
   /**
    * The opaque message or thread id the call targeted. null when the call has none, the id is
@@ -45,6 +49,7 @@ export type LogTarget = Pick<LogRecord, 'account' | 'id'>;
 /** An 'error' event of an open IMAP connection (logged once per connection). */
 export interface ConnectionErrorRecord {
   event: 'connection_error';
+  /** Account.key, as in LogRecord. */
   account: string;
   error: ErrorClass;
 }

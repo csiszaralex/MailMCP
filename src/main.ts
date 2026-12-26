@@ -44,19 +44,19 @@ try {
 
 const { host, port, debug } = runtime;
 const pool = new ImapPool(tlsConnector(config.passwordFor, debug));
-const providers = new Map(config.accounts.map((a) => [a.id, new ImapMailProvider(a, pool)]));
+const providers = new Map(config.accounts.map((a) => [a.key, new ImapMailProvider(a, pool)]));
 const smtp = tlsSmtpSender(config.passwordFor, debug);
 const writers = new Map(
-  [...providers].map(([id, p]) => [id, new ImapMailWriter(p.account, pool, p, smtp)]),
+  [...providers].map(([key, p]) => [key, new ImapMailWriter(p.account, pool, p, smtp)]),
 );
-function lookup<T>(map: Map<string, T>, id: string): T {
-  const found = map.get(id);
-  if (found === undefined) throw new MailError('unknown_account', `Unknown account "${id}".`);
+function lookup<T>(map: Map<string, T>, key: string): T {
+  const found = map.get(key);
+  if (found === undefined) throw new MailError('unknown_account', 'Unknown account.');
   return found;
 }
 const deps: ToolDeps = {
-  providerFor: (id) => lookup(providers, id),
-  writerFor: (id) => lookup(writers, id),
+  providerFor: (key) => lookup(providers, key),
+  writerFor: (key) => lookup(writers, key),
   log: stderrLogger,
 };
 

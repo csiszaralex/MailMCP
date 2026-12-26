@@ -9,22 +9,10 @@ import type {
 import { ImapMailProvider } from '../../src/mail/imap-provider.js';
 import { ImapPool } from '../../src/imap/pool.js';
 import type { ImapClient } from '../../src/imap/client.js';
-import type { Account } from '../../src/config/types.js';
 import { decodeThreadId } from '../../src/ids.js';
+import { accountNamed } from './account-fixture.js';
 
-const ACCOUNT: Account = {
-  id: 'personal',
-  owner: 'alex',
-  address: 'personal@example.com',
-  username: 'personal@example.com',
-  provider: 'gmail',
-  level: 'read',
-  signature: undefined,
-  description: undefined,
-  imap: { host: 'imap.gmail.com', port: 993 },
-  smtp: { host: 'smtp.gmail.com', port: 465 },
-  mailboxes: {},
-};
+const ACCOUNT = accountNamed('personal', { key: 'k1', provider: 'gmail' });
 
 const ALL_MAIL = '[Gmail]/Összes levél';
 const TRASH = '[Gmail]/Kuka';
@@ -84,10 +72,11 @@ describe('ImapMailProvider on Gmail', () => {
     expect(fake.searches).toEqual([
       { mailbox: ALL_MAIL, query: { gmraw: 'from:bob newer_than:7d' } },
     ]);
+    expect(page.messages[0]?.account).toBe('personal');
     expect(page.messages[0]?.labels).toEqual(['\\Inbox', 'Work']);
     expect(decodeThreadId(page.messages[0]?.threadId ?? '')).toEqual({
       kind: 'gmail',
-      account: 'personal',
+      account: 'k1',
       gmailThreadId: '1790000000000000001',
     });
   });
@@ -134,7 +123,7 @@ describe('ImapMailProvider on Gmail', () => {
       new ImapPool(() => Promise.resolve(fake.client)),
     );
     await provider.getThread(
-      { kind: 'gmail', account: 'personal', gmailThreadId: '1790000000000000001' },
+      { kind: 'gmail', account: 'k1', gmailThreadId: '1790000000000000001' },
       'metadata',
     );
     expect(fake.searches).toEqual([
@@ -149,7 +138,7 @@ describe('ImapMailProvider on Gmail', () => {
       new ImapPool(() => Promise.resolve(fake.client)),
     );
     expect(await provider.findGmailMessage('1790000000000000002')).toEqual({
-      ref: { account: 'personal', mailbox: ALL_MAIL, uidValidity: '5', uid: 77 },
+      ref: { account: 'k1', mailbox: ALL_MAIL, uidValidity: '5', uid: 77 },
       gmailThreadId: '1790000000000000001',
     });
     expect(fake.searches).toEqual([
@@ -172,7 +161,7 @@ describe('ImapMailProvider on Gmail', () => {
       new ImapPool(() => Promise.resolve(fakeGmail([message]).client)),
     );
     await expect(provider.findGmailMessage('1790000000000000002')).rejects.toThrow(
-      'is not a Gmail account',
+      'Account "personal" is not a Gmail account.',
     );
   });
 
@@ -186,11 +175,11 @@ describe('ImapMailProvider on Gmail', () => {
     );
     await provider.search('', 0, 20);
     await provider.getMessage(
-      { account: 'personal', mailbox: ALL_MAIL, uidValidity: '5', uid: 77 },
+      { account: 'k1', mailbox: ALL_MAIL, uidValidity: '5', uid: 77 },
       'metadata',
     );
     await provider.getThread(
-      { kind: 'gmail', account: 'personal', gmailThreadId: '1790000000000000001' },
+      { kind: 'gmail', account: 'k1', gmailThreadId: '1790000000000000001' },
       'metadata',
     );
     expect(fake.locks).toEqual([

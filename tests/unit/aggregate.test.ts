@@ -4,6 +4,7 @@ import { INTERNAL_ERROR_MESSAGE, MailError } from '../../src/errors.js';
 import { decodeCursor } from '../../src/ids.js';
 import type { MailProvider, MessageSummary, SearchPage } from '../../src/mail/types.js';
 import type { Account } from '../../src/config/types.js';
+import { accountNamed, testAccount } from './account-fixture.js';
 
 /** receivedAt is the merge key; the header date defaults to it. */
 function summary(
@@ -28,17 +29,19 @@ function summary(
   };
 }
 
-function provider(id: string, messages: MessageSummary[]): MailProvider {
+function provider(name: string | Account, messages: MessageSummary[]): MailProvider {
+  const account = typeof name === 'string' ? accountNamed(name) : name;
   return {
-    account: { id } as Account,
+    account,
     search: (_q: string, offset: number, limit: number): Promise<SearchPage> =>
       Promise.resolve({ total: messages.length, messages: messages.slice(offset, offset + limit) }),
   } as Partial<MailProvider> as MailProvider;
 }
 
-function failing(id: string, error: Error): MailProvider {
+function failing(name: string | Account, error: Error): MailProvider {
+  const account = typeof name === 'string' ? accountNamed(name) : name;
   return {
-    account: { id } as Account,
+    account,
     search: () => Promise.reject(error),
   } as Partial<MailProvider> as MailProvider;
 }
@@ -109,6 +112,25 @@ describe('searchAccounts', () => {
       { account: 'c', code: 'internal', message: INTERNAL_ERROR_MESSAGE },
     ]);
     expect(result.nextPageToken).toBeNull();
+  });
+
+  it('keeps the cursor by key and names a failed account by its id', async () => {
+    const office = testAccount({ key: 'k1', id: 'office' });
+    const shop = testAccount({ key: 'k2', id: 'shop' });
+    const messages = [
+      summary('office', 1, '2026-11-20T00:00:00Z'),
+      summary('office', 2, '2026-11-18T00:00:00Z'),
+    ];
+    const down = failing(shop, new MailError('connection_failed', 'down'));
+    const first = await searchAccounts([provider(office, messages), down], '', 1, undefined);
+    expect(first.errors).toEqual([{ account: 'shop', code: 'connection_failed', message: 'down' }]);
+    expect(decodeCursor(first.nextPageToken ?? '')).toEqual({ k1: 1, k2: 0 });
+
+    // The page token still applies after the owner renamed the account.
+    const renamed = provider({ ...office, id: 'desk' }, messages);
+    const second = await searchAccounts([renamed], '', 1, first.nextPageToken ?? undefined);
+    expect(second.messages.map((m) => m.id)).toEqual(['office-2']);
+    expect(second.nextPageToken).toBeNull();
   });
 
   it('passes a MailError code and message through', async () => {

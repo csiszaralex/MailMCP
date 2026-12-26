@@ -3,10 +3,10 @@ import { YAMLError } from 'yaml';
 import { parseYamlText } from '../boundary.js';
 import { MailError } from '../errors.js';
 import { configFileSchema } from './schema.js';
-import type { Account, Config, Endpoint } from './types.js';
+import type { Account, Config, ServerAddress } from './types.js';
 
-export const GMAIL_IMAP: Endpoint = { host: 'imap.gmail.com', port: 993 };
-export const GMAIL_SMTP: Endpoint = { host: 'smtp.gmail.com', port: 465 };
+export const GMAIL_IMAP: ServerAddress = { host: 'imap.gmail.com', port: 993 };
+export const GMAIL_SMTP: ServerAddress = { host: 'smtp.gmail.com', port: 465 };
 
 export function passwordEnvName(accountId: string): string {
   return `MAILMCP_PASSWORD_${accountId.toUpperCase().replaceAll('-', '_')}`;
@@ -55,12 +55,15 @@ export function loadConfig(
     }
 
     accounts.push({
+      key: entry.id,
+      connectionKey: entry.id,
       id: entry.id,
-      owner: parsed.data.owner,
+      name: entry.id,
       address: entry.address,
       username: entry.username ?? entry.address,
       provider: entry.provider,
       level: entry.level,
+      askBeforeSend: true,
       signature: entry.signature,
       description: entry.description,
       imap: entry.provider === 'gmail' ? GMAIL_IMAP : entry.imap,
@@ -71,10 +74,11 @@ export function loadConfig(
   }
 
   if (problems.length > 0) throw invalid(`- ${problems.join('\n- ')}`);
-  const passwordFor = (accountId: string): string => {
-    const password = passwords.get(accountId);
-    if (password === undefined) throw new Error(`No password for account "${accountId}".`);
+  const passwordFor = (accountKey: string): string => {
+    const password = passwords.get(accountKey);
+    // Without the key: ImapPool puts this text into an error the model reads.
+    if (password === undefined) throw new Error('No password is stored for this account.');
     return password;
   };
-  return { owner: parsed.data.owner, accounts, passwordFor };
+  return { accounts, passwordFor };
 }

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { Account } from '../../src/config/types.js';
 import { MailError } from '../../src/errors.js';
 import type { MessageRef, ThreadRef } from '../../src/ids.js';
 import type { MailProvider, MessageDetail, ThreadPage } from '../../src/mail/types.js';
 import { gmailMessage, gmailThread } from '../../src/tools/gmail-lookup.js';
+import { accountNamed } from './account-fixture.js';
 
 const THREAD = '1790000000000000001';
 const MESSAGE = '1790000000000000002';
@@ -21,7 +21,11 @@ function gmail(id: string, holdings: Holdings, calls: string[]): MailProvider {
     olderOmitted: 0,
   });
   return {
-    account: { id, address: `${id}@example.com`, provider: 'gmail' } as Account,
+    account: accountNamed(id, {
+      key: `key-${id}`,
+      address: `${id}@example.com`,
+      provider: 'gmail',
+    }),
     getThread: (ref: ThreadRef) => {
       calls.push(`${id} getThread`);
       if (holdings.fails === true) return Promise.reject(new Error('connection lost'));
@@ -34,7 +38,7 @@ function gmail(id: string, holdings: Holdings, calls: string[]): MailProvider {
       calls.push(`${id} findGmailMessage`);
       if (holdings.fails === true) return Promise.reject(new Error('connection lost'));
       const thread = holdings.messages?.[gmailMessageId];
-      const ref: MessageRef = { account: id, mailbox: 'All', uidValidity: '5', uid: 9 };
+      const ref: MessageRef = { account: `key-${id}`, mailbox: 'All', uidValidity: '5', uid: 9 };
       return Promise.resolve(thread === undefined ? null : { ref, gmailThreadId: thread });
     },
     getMessage: (ref: MessageRef) => {
@@ -55,7 +59,7 @@ describe('gmailThread', () => {
     const page = await gmailThread(providers, { kind: 'thread', gmailThreadId: THREAD }, 'plain');
     expect(page.messages[0]).toMatchObject({
       account: 'studio',
-      subject: JSON.stringify({ kind: 'gmail', account: 'studio', gmailThreadId: THREAD }),
+      subject: JSON.stringify({ kind: 'gmail', account: 'key-studio', gmailThreadId: THREAD }),
     });
     expect(calls).toEqual(['personal getThread', 'studio getThread']);
   });

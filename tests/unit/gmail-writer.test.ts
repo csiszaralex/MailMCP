@@ -6,7 +6,6 @@ import type {
   SearchObject,
   StoreOptions,
 } from 'imapflow';
-import type { Account } from '../../src/config/types.js';
 import { decodeMessageId, type MessageRef } from '../../src/ids.js';
 import type { ImapClient } from '../../src/imap/client.js';
 import { ImapPool } from '../../src/imap/pool.js';
@@ -14,26 +13,15 @@ import { ImapMailWriter } from '../../src/mail/imap-writer.js';
 import type { MailProvider } from '../../src/mail/types.js';
 import type { WriteTarget } from '../../src/mail/write-types.js';
 import type { SmtpSend } from '../../src/smtp/sender.js';
+import { accountNamed } from './account-fixture.js';
 
-const ACCOUNT: Account = {
-  id: 'personal',
-  owner: 'alex',
-  address: 'personal@example.com',
-  username: 'personal@example.com',
-  provider: 'gmail',
-  level: 'send',
-  signature: undefined,
-  description: undefined,
-  imap: { host: 'imap.gmail.com', port: 993 },
-  smtp: { host: 'smtp.gmail.com', port: 465 },
-  mailboxes: {},
-};
+const ACCOUNT = accountNamed('personal', { key: 'k1', provider: 'gmail', level: 'send' });
 
 const ALL_MAIL = '[Gmail]/Összes levél';
 const TRASH = '[Gmail]/Kuka';
 const SPAM = '[Gmail]/Spam';
 
-const REF: MessageRef = { account: 'personal', mailbox: ALL_MAIL, uidValidity: '5', uid: 77 };
+const REF: MessageRef = { account: 'k1', mailbox: ALL_MAIL, uidValidity: '5', uid: 77 };
 
 interface Store {
   op: 'add' | 'remove';
@@ -127,7 +115,7 @@ function message(ref: MessageRef): WriteTarget {
 
 const THREAD: WriteTarget = {
   kind: 'thread',
-  ref: { kind: 'gmail', account: 'personal', gmailThreadId: '1790000000000000001' },
+  ref: { kind: 'gmail', account: 'k1', gmailThreadId: '1790000000000000001' },
 };
 
 describe('ImapMailWriter on Gmail', () => {

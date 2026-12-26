@@ -27,16 +27,16 @@ function debugReplacer(): (this: Record<string, unknown>, key: string, value: un
   };
 }
 
-function debugLine(protocol: string, accountId: string, entry: unknown[]): string {
+function debugLine(protocol: string, accountKey: string, entry: unknown[]): string {
   const time = new Date().toISOString();
   try {
-    return JSON.stringify({ time, debug: protocol, account: accountId, entry }, debugReplacer());
+    return JSON.stringify({ time, debug: protocol, account: accountKey, entry }, debugReplacer());
   } catch {
     // A throwing toJSON or getter: the logger must never break a mail operation.
     return JSON.stringify({
       time,
       debug: protocol,
-      account: accountId,
+      account: accountKey,
       entry: ['<unserializable>'],
     });
   }
@@ -49,12 +49,12 @@ function debugLine(protocol: string, accountId: string, entry: unknown[]): strin
  */
 export function protocolDebugLogger(
   protocol: 'imap' | 'smtp',
-  accountId: string,
+  accountKey: string,
 ): Record<DebugLevel, (...entry: unknown[]) => void> {
   const log =
     () =>
     (...entry: unknown[]): void => {
-      process.stderr.write(`${debugLine(protocol, accountId, entry)}\n`);
+      process.stderr.write(`${debugLine(protocol, accountKey, entry)}\n`);
     };
   return { trace: log(), debug: log(), info: log(), warn: log(), error: log(), fatal: log() };
 }

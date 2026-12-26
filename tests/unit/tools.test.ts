@@ -5,7 +5,7 @@ import { buildMcpServer, type ToolDeps } from '../../src/server.js';
 import type { Account } from '../../src/config/types.js';
 import type { LogRecord } from '../../src/log.js';
 import type { MailProvider, MessageDetail, MessageSummary } from '../../src/mail/types.js';
-import { encodeMessageId, encodeThreadId } from '../../src/ids.js';
+import { decodeCursor, encodeMessageId, encodeThreadId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
 import { MailError } from '../../src/errors.js';
 import {
@@ -17,26 +17,27 @@ import { ATTACHMENT_LIMIT_BYTES, THREAD_MESSAGE_LIMIT } from '../../src/mail/ima
 import { SERVER_INFO } from '../../src/server.js';
 import { parseJsonText } from '../../src/boundary.js';
 import { BUSY_MESSAGE, HEAVY_MAX_WAITING, HEAVY_WAIT_LIMIT_MS } from '../../src/tools/heavy.js';
+import { accountNamed, testAccount } from './account-fixture.js';
 import { callWhileHeld, holdHeavySlot, settle } from './heavy-fixture.js';
 
 function account(id: string): Account {
-  return { id, address: `${id}@example.org`, provider: 'imap', level: 'read' } as Account;
+  return accountNamed(id);
 }
 
 const ACCOUNTS = [account('a'), account('b')];
 
-function summary(acc: string): MessageSummary {
+function summary(acc: Account): MessageSummary {
   return {
-    id: encodeMessageId({ account: acc, mailbox: 'INBOX', uidValidity: '1', uid: 1 }),
+    id: encodeMessageId({ account: acc.key, mailbox: 'INBOX', uidValidity: '1', uid: 1 }),
     threadId: 't',
-    account: acc,
+    account: acc.id,
     mailbox: 'INBOX',
     date: '2026-11-20T00:00:00.000Z',
     receivedAt: '2026-11-20T00:00:00.000Z',
     from: [{ name: 'Bob', address: 'bob@example.org' }],
     to: [],
     cc: [],
-    subject: `hello from ${acc}`,
+    subject: `hello from ${acc.id}`,
     flags: [],
     labels: [],
   };
@@ -44,7 +45,7 @@ function summary(acc: string): MessageSummary {
 
 function fakeProvider(acc: Account): MailProvider {
   const detail: MessageDetail = {
-    ...summary(acc.id),
+    ...summary(acc),
     replyTo: [],
     messageIdHeader: '<m@x>',
     inReplyTo: null,
@@ -55,7 +56,7 @@ function fakeProvider(acc: Account): MailProvider {
   };
   return {
     account: acc,
-    search: () => Promise.resolve({ total: 1, messages: [summary(acc.id)] }),
+    search: () => Promise.resolve({ total: 1, messages: [summary(acc)] }),
     getMessage: () => Promise.resolve(detail),
     getThread: () => Promise.resolve({ messages: [detail], olderOmitted: 0 }),
     findGmailMessage: () => Promise.resolve(null),
@@ -72,7 +73,7 @@ const noWriter: ToolDeps['writerFor'] = () => {
   throw new Error('read tools never ask for a writer');
 };
 const deps: ToolDeps = {
-  providerFor: (id) => fakeProvider(ACCOUNTS.find((a) => a.id === id) ?? account(id)),
+  providerFor: (key) => fakeProvider(ACCOUNTS.find((a) => a.key === key) ?? account(key)),
   writerFor: noWriter,
   log: (record) => logs.push(record),
 };
@@ -184,7 +185,7 @@ describe('tool calls', () => {
         search: () =>
           fail(id)
             ? Promise.reject(new MailError('connection_failed', `account ${id} is down`))
-            : Promise.resolve({ total: 1, messages: [summary(id)] }),
+            : Promise.resolve({ total: 1, messages: [summary(account(id))] }),
       }),
       writerFor: noWriter,
       log: (record) => logs.push(record),
@@ -341,6 +342,142 @@ describe('tool calls', () => {
       }),
       { type: 'text', text: 'File name: a.pdf' },
     ]);
+  });
+});
+
+describe('account key and AI id (D54)', () => {
+  const messageOf = (key: string): string =>
+    encodeMessageId({ account: key, mailbox: 'INBOX', uidValidity: '1', uid: 1 });
+
+  const OFFICE = testAccount({ key: 'k1', id: 'office' });
+
+  interface EndpointOptions {
+    /** Collects the key of every provider asked for. */
+    asked?: string[];
+    scopedAccountId?: string;
+    /** Replaces methods of the fake providers. */
+    methods?: Partial<MailProvider>;
+  }
+
+  /** A client of an endpoint with `accounts`. */
+  async function clientOf(accounts: Account[], options: EndpointOptions = {}): Promise<Client> {
+    const toolDeps: ToolDeps = {
+      ...deps,
+      providerFor: (key) => {
+        options.asked?.push(key);
+        const found = accounts.find((a) => a.key === key);
+        if (found === undefined) throw new Error(`no account with key ${key}`);
+        return { ...fakeProvider(found), ...options.methods };
+      },
+    };
+    const server = buildMcpServer({ accounts, scopedAccountId: options.scopedAccountId }, toolDeps);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(clientTransport);
+    clients.push(client);
+    return client;
+  }
+
+  const readAccount = async (client: Client, messageId: string): Promise<string> => {
+    const result = await client.callTool({ name: 'get_message', arguments: { messageId } });
+    return (JSON.parse(textOf(result)) as MessageDetail).account;
+  };
+
+  it('still reads a message id issued before a rename', async () => {
+    const before = await clientOf([testAccount({ key: 'k1', id: 'old' })]);
+    const found = await before.callTool({ name: 'search', arguments: {} });
+    const [message] = (JSON.parse(textOf(found)) as { messages: MessageSummary[] }).messages;
+    expect(message?.account).toBe('old');
+
+    const after = await clientOf([testAccount({ key: 'k1', id: 'new' })]);
+    expect(await readAccount(after, message?.id ?? '')).toBe('new');
+  });
+
+  it('never sends an id to another account that took over the old AI id', async () => {
+    const asked: string[] = [];
+    const client = await clientOf(
+      [testAccount({ key: 'k2', id: 'old' }), testAccount({ key: 'k1', id: 'new' })],
+      { asked },
+    );
+    expect(await readAccount(client, messageOf('k1'))).toBe('new');
+    expect(asked).toEqual(['k1']);
+  });
+
+  it('does not take an AI id in a message id for a key', async () => {
+    const asked: string[] = [];
+    const client = await clientOf([OFFICE], { asked });
+    const result = await client.callTool({
+      name: 'get_message',
+      arguments: { messageId: messageOf('office') },
+    });
+    expect(textOf(result)).toMatch(/^unknown_account: /);
+    expect(asked).toEqual([]);
+  });
+
+  it('does not show the key when an id belongs to an account outside the endpoint', async () => {
+    const client = await clientOf([OFFICE]);
+    const result = await client.callTool({
+      name: 'get_message',
+      arguments: { messageId: messageOf('k9') },
+    });
+    expect(textOf(result)).toBe(
+      'unknown_account: This id belongs to an account that is not available on this endpoint.',
+    );
+    expect(textOf(result)).not.toContain('k9');
+  });
+
+  it('takes the AI id as the account parameter and logs the key', async () => {
+    const asked: string[] = [];
+    const client = await clientOf([OFFICE], { asked });
+    for (const name of ['search', 'list_labels', 'list_drafts']) {
+      const result = await client.callTool({ name, arguments: { account: 'office' } });
+      expect(result.isError, name).toBeFalsy();
+    }
+    expect(asked).toEqual(['k1', 'k1', 'k1']);
+    expect(logs.map((l) => l.account)).toEqual(['k1', 'k1', 'k1']);
+  });
+
+  it('logs the key on a per-account endpoint', async () => {
+    const client = await clientOf([OFFICE], { scopedAccountId: 'office' });
+    await client.callTool({ name: 'list_labels', arguments: {} });
+    expect(logs[0]).toMatchObject({ tool: 'list_labels', account: 'k1', outcome: 'ok' });
+  });
+
+  it('shows the AI id and never the key in list_accounts, instructions and tool texts', async () => {
+    for (const scopedAccountId of [undefined, 'office']) {
+      const client = await clientOf(
+        [OFFICE],
+        scopedAccountId === undefined ? {} : { scopedAccountId },
+      );
+      const listed = textOf(await client.callTool({ name: 'list_accounts', arguments: {} }));
+      expect(JSON.parse(listed)).toMatchObject([{ id: 'office' }]);
+      expect(client.getInstructions()).toContain('- office = a@example.org');
+      const tools = JSON.stringify((await client.listTools()).tools);
+      expect(tools).toContain('office');
+      for (const text of [listed, client.getInstructions(), tools])
+        expect(text).not.toContain('k1');
+    }
+  });
+
+  it('keeps the list_drafts page token by key', async () => {
+    const offsets: number[] = [];
+    const listDrafts: MailProvider['listDrafts'] = (offset) => {
+      offsets.push(offset);
+      return Promise.resolve({ total: 2, messages: [summary(OFFICE)] });
+    };
+    const nextToken = async (acc: Account, args: { pageToken?: string }) => {
+      const client = await clientOf([acc], { methods: { listDrafts } });
+      const result = await client.callTool({
+        name: 'list_drafts',
+        arguments: { account: acc.id, ...args },
+      });
+      return (JSON.parse(textOf(result)) as { nextPageToken: string | null }).nextPageToken;
+    };
+    const pageToken = (await nextToken(OFFICE, {})) ?? '';
+    expect(decodeCursor(pageToken)).toEqual({ k1: 1 });
+    expect(await nextToken({ ...OFFICE, id: 'desk' }, { pageToken })).toBeNull();
+    expect(offsets).toEqual([0, 1]);
   });
 });
 
@@ -585,7 +722,7 @@ describe('memory-heavy calls (D50)', () => {
 });
 
 describe('Gmail web links (D51)', () => {
-  const GMAIL = { ...account('g'), provider: 'gmail' } as Account;
+  const GMAIL: Account = { ...account('g'), key: 'kg', provider: 'gmail' };
   const THREAD = '1790000000000000001';
   const LINK = `https://mail.google.com/mail/u/0/#inbox/${BigInt(THREAD).toString(16)}`;
 
@@ -593,12 +730,12 @@ describe('Gmail web links (D51)', () => {
   async function linkClient(asked: string[]): Promise<Client> {
     const toolDeps: ToolDeps = {
       ...deps,
-      providerFor: (id) => {
-        const fake = fakeProvider(id === 'g' ? GMAIL : account(id));
+      providerFor: (key) => {
+        const fake = fakeProvider(key === GMAIL.key ? GMAIL : account(key));
         return {
           ...fake,
           getThread: (ref, format) => {
-            asked.push(`${id} ${JSON.stringify(ref)}`);
+            asked.push(`${key} ${JSON.stringify(ref)}`);
             return fake.getThread(ref, format);
           },
         };
@@ -634,7 +771,7 @@ describe('Gmail web links (D51)', () => {
     });
     expect(result.isError).toBeFalsy();
     expect(asked).toEqual([
-      `g ${JSON.stringify({ kind: 'gmail', account: 'g', gmailThreadId: THREAD })}`,
+      `kg ${JSON.stringify({ kind: 'gmail', account: 'kg', gmailThreadId: THREAD })}`,
     ]);
     expect(logs[0]).toMatchObject({ tool: 'get_thread', outcome: 'ok', account: null, id: null });
   });

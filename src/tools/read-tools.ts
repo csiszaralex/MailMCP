@@ -21,8 +21,8 @@ import {
 } from './scope.js';
 
 export interface ToolDeps {
-  providerFor(accountId: string): MailProvider;
-  writerFor(accountId: string): MailWriter;
+  providerFor(accountKey: string): MailProvider;
+  writerFor(accountKey: string): MailWriter;
   log: Logger;
 }
 
@@ -56,14 +56,15 @@ function shape(message: MessageSummary, view: View): object {
 export function registerReadTools(server: McpServer, scope: ToolScope, deps: ToolDeps): void {
   const scoped = scope.scopedAccountId !== undefined;
   const named = accountNamer(scope);
-  const { inScope, requestedAccount, onlyAccount } = scopeHelpers(scope);
-  const providerOf = (accountId: string): MailProvider => deps.providerFor(inScope(accountId).id);
+  const { byKey, requestedKey, onlyAccount } = scopeHelpers(scope);
+  /** The provider of the account a message or thread id names. */
+  const providerOf = (accountKey: string): MailProvider => deps.providerFor(byKey(accountKey).key);
   const run = toolRunner(deps.log);
   /** The endpoint's Gmail accounts, in config order: where a Gmail link is looked up (D51). */
   const gmailProviders = (): MailProvider[] =>
-    scope.accounts.filter((a) => a.provider === 'gmail').map((a) => deps.providerFor(a.id));
+    scope.accounts.filter((a) => a.provider === 'gmail').map((a) => deps.providerFor(a.key));
   const accountTarget = (requested: string | undefined): LogTarget => ({
-    account: requestedAccount(requested),
+    account: requestedKey(requested),
     id: null,
   });
 
@@ -116,12 +117,10 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     account?: string | undefined;
   }) =>
     run('search', accountTarget(args.account), async () => {
-      const ids =
-        args.account !== undefined || scoped
-          ? [onlyAccount(args.account)]
-          : scope.accounts.map((a) => a.id);
+      const accounts =
+        args.account !== undefined || scoped ? [onlyAccount(args.account)] : scope.accounts;
       const result = await searchAccounts(
-        ids.map(providerOf),
+        accounts.map((a) => deps.providerFor(a.key)),
         args.query,
         args.pageSize,
         args.pageToken,
@@ -131,7 +130,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
         nextPageToken: result.nextPageToken,
         errors: result.errors,
       });
-      if (result.errors.length === ids.length) {
+      if (result.errors.length === accounts.length) {
         // Every account failed: an error for the client, logged with the distinct codes.
         const codes = [...new Set(result.errors.map((e) => e.code))];
         throw new ToolFailure(codes.join(','), payload);
@@ -256,7 +255,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
   });
   const handleLabels = (args: { account?: string | undefined }) =>
     run('list_labels', accountTarget(args.account), async () =>
-      jsonResult(await providerOf(onlyAccount(args.account)).listLabels()),
+      jsonResult(await deps.providerFor(onlyAccount(args.account).key).listLabels()),
     );
 
   const draftsFields = {
@@ -274,13 +273,13 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     account?: string | undefined;
   }) =>
     run('list_drafts', accountTarget(args.account), async () => {
-      const id = onlyAccount(args.account);
-      const offset = args.pageToken === undefined ? 0 : (decodeCursor(args.pageToken)[id] ?? 0);
-      const page = await providerOf(id).listDrafts(offset, args.pageSize);
+      const { key } = onlyAccount(args.account);
+      const offset = args.pageToken === undefined ? 0 : (decodeCursor(args.pageToken)[key] ?? 0);
+      const page = await deps.providerFor(key).listDrafts(offset, args.pageSize);
       const nextOffset = offset + page.messages.length;
       return jsonResult({
         drafts: page.messages,
-        nextPageToken: nextOffset < page.total ? encodeCursor({ [id]: nextOffset }) : null,
+        nextPageToken: nextOffset < page.total ? encodeCursor({ [key]: nextOffset }) : null,
       });
     });
 

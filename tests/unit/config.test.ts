@@ -58,8 +58,27 @@ describe('loadConfig', () => {
     expect(personal?.username).toBe('personal@example.com');
     expect(personal).not.toHaveProperty('password');
     expect(JSON.stringify(config.accounts)).not.toContain('p1');
-    expect(personal?.owner).toBe('alex');
     expect(personal?.signature).toBe('Cheers\n');
+  });
+
+  it('accepts a file with or without owner', () => {
+    const without = loadConfig(VALID.replace('owner: alex\n', ''), ENV);
+    const withOwner = loadConfig(VALID, ENV);
+    expect(without.accounts).toEqual(withOwner.accounts);
+    expect(withOwner).not.toHaveProperty('owner');
+    expect(withOwner.accounts[0]).not.toHaveProperty('owner');
+  });
+
+  it('takes the key, the connection key and the name from the YAML id, and asks before sending', () => {
+    for (const account of loadConfig(VALID, ENV).accounts) {
+      const { key, connectionKey, name, askBeforeSend } = account;
+      expect({ key, connectionKey, name, askBeforeSend }).toEqual({
+        key: account.id,
+        connectionKey: account.id,
+        name: account.id,
+        askBeforeSend: true,
+      });
+    }
   });
 
   it('loads an account description, and none when it is left out (D52)', () => {
@@ -94,7 +113,7 @@ describe('loadConfig', () => {
     const config = loadConfig(VALID, ENV);
     expect(config.passwordFor('personal')).toBe('p1');
     expect(config.passwordFor('work-box')).toBe('p2');
-    expect(() => config.passwordFor('nope')).toThrow('nope');
+    expect(() => config.passwordFor('nope')).toThrow(/^No password is stored for this account\.$/);
   });
 
   it('keeps explicit IMAP settings, username and mailbox overrides', () => {
