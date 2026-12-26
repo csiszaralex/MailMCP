@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import {
   createServer as createTcpServer,
@@ -8,12 +8,14 @@ import {
 } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parsePasswordHash, verifyPassword } from '../../src/auth/password.js';
 import { runCli, type CliIo } from '../../src/cli.js';
 import { parseDataKey } from '../../src/config/runtime.js';
 import { DATA_KEY_BYTES } from '../../src/store/secret-box.js';
 import { Store, storePath } from '../../src/store/store.js';
+import { openVersion1, openVersion2, schemaOf } from './store-fixture.js';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0, 0);
 const GOOD_PASSWORD = 'correct horse battery staple';
@@ -203,6 +205,81 @@ describe('tokens without a database', () => {
       );
     }
     expect(existsSync(missing)).toBe(false);
+  });
+});
+
+describe('tokens and the schema version', () => {
+  function currentSchema(): object {
+    const db = new DatabaseSync(storePath(dir));
+    try {
+      return schemaOf(db);
+    } finally {
+      db.close();
+    }
+  }
+
+  it.each([1, 2])(
+    'tokens list and revoke work on version %i and leave it there',
+    async (version) => {
+      // The connection stays open, as the running server's does.
+      const server = version === 1 ? openVersion1(storePath(dir)) : openVersion2(storePath(dir));
+      try {
+        new Store(server).insertGrant({
+          id: 'grant-1',
+          clientId: 'https://claude.ai/oauth/client.json',
+          resource: 'http://127.0.0.1:8787/mcp/work',
+          scope: 'mail',
+          createdAt: NOW,
+          lastUsedAt: NOW,
+        });
+        const before = schemaOf(server);
+        expect(before).toMatchObject({ version: { user_version: version } });
+
+        const list = harness([]);
+        expect(await runCli(['tokens', 'list'], list.io)).toBe(0);
+        expect(list.out()).toMatch(/^grant-1 .* active\n$/);
+        const revoke = harness([]);
+        expect(await runCli(['tokens', 'revoke', 'grant-1'], revoke.io)).toBe(0);
+
+        expect(new Store(server).findGrant('grant-1')?.revokedAt).toBe(NOW);
+        expect(schemaOf(server)).toEqual(before);
+      } finally {
+        server.close();
+      }
+      expect(currentSchema()).toMatchObject({ version: { user_version: version } });
+    },
+  );
+
+  it('the CLI refuses an empty database file', async () => {
+    const path = storePath(dir);
+    writeFileSync(path, '');
+    for (const args of [
+      ['tokens', 'list'],
+      ['tokens', 'revoke', 'grant-1'],
+    ]) {
+      const h = harness([]);
+      expect(await runCli(args, h.io)).toBe(1);
+      expect(h.out()).toBe('');
+      expect(h.err()).toBe(
+        `mailmcp: The database ${path} has no MailMCP tables. The server creates them when it starts.\n`,
+      );
+    }
+    // Not even a header was written into it.
+    expect(statSync(path).size).toBe(0);
+  });
+
+  it('the CLI refuses a newer database and leaves it as it was', async () => {
+    const db = openVersion2(storePath(dir));
+    db.exec('PRAGMA user_version = 3');
+    db.close();
+    const before = currentSchema();
+    const h = harness([]);
+    expect(await runCli(['tokens', 'list'], h.io)).toBe(1);
+    expect(h.out()).toBe('');
+    expect(h.err()).toBe(
+      'mailmcp: The database was written by a newer version (schema 3, supported 2).\n',
+    );
+    expect(currentSchema()).toEqual(before);
   });
 });
 

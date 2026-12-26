@@ -1,0 +1,169 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { int } from './rows.js';
+
+/** The newest schema this code can read and write. */
+export const SCHEMA_VERSION = 2;
+
+/** The CLI opens the same file while the server runs, so a writer waits for the lock. */
+const BUSY_TIMEOUT_MS = 5000;
+
+/** Live databases were created with this text: change the schema only in a new migration. */
+const VERSION_1 = `
+CREATE TABLE grants (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+CREATE TABLE tokens (
+  hash TEXT PRIMARY KEY,
+  grant_id TEXT NOT NULL REFERENCES grants (id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER
+);
+CREATE INDEX tokens_grant_id ON tokens (grant_id);
+CREATE TABLE login_failures (
+  ip TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
+CREATE INDEX login_failures_at ON login_failures (at);
+CREATE INDEX login_failures_ip ON login_failures (ip, at);
+CREATE TABLE totp_steps (
+  step INTEGER PRIMARY KEY,
+  at INTEGER NOT NULL
+);
+`;
+
+/** ADD COLUMN puts the new column last. */
+const VERSION_1_TO_2 = `
+ALTER TABLE login_failures ADD COLUMN surface TEXT NOT NULL DEFAULT 'public';
+CREATE TABLE accounts (
+  key TEXT PRIMARY KEY,
+  position INTEGER NOT NULL,
+  id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL UNIQUE,
+  address TEXT NOT NULL,
+  username TEXT NOT NULL,
+  provider TEXT NOT NULL CHECK (provider IN ('gmail', 'imap')),
+  imap_host TEXT NOT NULL,
+  imap_port INTEGER NOT NULL,
+  smtp_host TEXT NOT NULL,
+  smtp_port INTEGER NOT NULL,
+  password BLOB NOT NULL,
+  description TEXT,
+  signature TEXT,
+  mailboxes TEXT NOT NULL,
+  limit_level TEXT NOT NULL CHECK (limit_level IN ('read', 'draft', 'send')),
+  ask_before_send INTEGER NOT NULL CHECK (ask_before_send IN (0, 1)),
+  test_result TEXT CHECK (test_result IN ('ok', 'rejected', 'unreachable')),
+  tested_at INTEGER
+);
+CREATE TABLE endpoints (
+  key TEXT PRIMARY KEY,
+  position INTEGER NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL
+);
+CREATE TABLE endpoint_access (
+  endpoint_key TEXT NOT NULL REFERENCES endpoints (key) ON DELETE CASCADE,
+  account_key TEXT NOT NULL REFERENCES accounts (key) ON DELETE CASCADE,
+  level TEXT NOT NULL CHECK (level IN ('read', 'draft', 'send')),
+  PRIMARY KEY (endpoint_key, account_key)
+);
+CREATE TABLE settings (
+  name TEXT PRIMARY KEY,
+  value BLOB NOT NULL
+);
+`;
+
+/** Runs a step of opening `path` and names the file if it fails. */
+function opening<T>(path: string, step: () => T): T {
+  try {
+    return step();
+  } catch (err) {
+    // SQLite's own message ("unable to open database file") does not say which file. The path
+    // is no secret, and it is what a missing or read-only data volume needs to show.
+    const reason = err instanceof Error ? err.message : 'unknown error';
+    throw new Error(`Cannot open the database ${path}: ${reason}`, { cause: err });
+  }
+}
+
+/** Opens a file and writes nothing into it; the settings here belong to the connection only. */
+export function openFile(path: string): DatabaseSync {
+  return opening(
+    path,
+    () => new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS, enableForeignKeyConstraints: true }),
+  );
+}
+
+/**
+ * Opens (and on first use creates) the server's database without touching its schema;
+ * ':memory:' gives a private in-memory one.
+ */
+export function openRaw(path: string): DatabaseSync {
+  if (path !== ':memory:') opening(path, () => mkdirSync(dirname(path), { recursive: true }));
+  const db = openFile(path);
+  try {
+    // An in-memory database keeps journal_mode=memory; the pragma is harmless there.
+    db.exec('PRAGMA journal_mode = WAL');
+    return db;
+  } catch (err) {
+    db.close();
+    throw err;
+  }
+}
+
+/** 0 for a database without a schema. Throws if the version is newer than `supported`. */
+export function schemaVersion(db: DatabaseSync, supported = SCHEMA_VERSION): number {
+  const row = db.prepare('PRAGMA user_version').get();
+  const version = row === undefined ? 0 : int(row, 'user_version');
+  if (version > supported) {
+    throw new Error(
+      `The database was written by a newer version (schema ${String(version)}, supported ${String(supported)}).`,
+    );
+  }
+  return version;
+}
+
+/** Empty database to version 1, which Store.open still uses. Call it inside a transaction. */
+export function createVersion1(db: DatabaseSync): void {
+  db.exec(VERSION_1);
+  db.exec('PRAGMA user_version = 1');
+}
+
+/** Version 1 to 2. Call it inside a transaction: on its own a failure would leave half of it. */
+export function migrateFrom1(db: DatabaseSync): void {
+  db.exec(VERSION_1_TO_2);
+  db.exec('PRAGMA user_version = 2');
+}
+
+/**
+ * Empty database to version 2. Call it inside a transaction. It takes the same steps as a live
+ * database did, so the two cannot differ, not even in column order.
+ */
+export function createSchema(db: DatabaseSync): void {
+  createVersion1(db);
+  migrateFrom1(db);
+}
+
+/** Commits what `run` did, or rolls all of it back if it throws. */
+export function inTransaction<T>(db: DatabaseSync, run: () => T): T {
+  // IMMEDIATE takes the write lock first, so what `run` reads cannot change before it writes.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = run();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    // SQLite rolls back by itself on some errors (a full disk); a second ROLLBACK would then
+    // throw and hide the real one.
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw err;
+  }
+}

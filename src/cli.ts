@@ -6,8 +6,9 @@ import { AUTHORIZATION_SERVER_METADATA_PATH } from './auth/resources.js';
 import { base32Encode, newTotpSecret, otpauthUri } from './auth/totp.js';
 import { loadHealthTarget, type HealthTarget } from './config/runtime.js';
 import { errorClass } from './log.js';
+import { GrantStore } from './store/grant-store.js';
 import { newDataKey } from './store/secret-box.js';
-import { DEFAULT_DATA_DIR, Store, storePath } from './store/store.js';
+import { DEFAULT_DATA_DIR, storePath } from './store/store.js';
 
 /** D36: the operator commands. Everything the commands touch comes through this object. */
 export interface CliIo {
@@ -87,7 +88,7 @@ function dataKeyCommand(io: CliIo): number {
  * Runs a command on the server's database. A missing file means a wrong MAILMCP_DATA_DIR far more
  * often than a fresh install, so it fails instead of creating an empty database there.
  */
-function withStore(io: CliIo, run: (store: Store) => number): number {
+function withStore(io: CliIo, run: (grants: GrantStore) => number): number {
   const configured = io.env.MAILMCP_DATA_DIR;
   const dataDir = configured === undefined || configured === '' ? DEFAULT_DATA_DIR : configured;
   const path = storePath(dataDir);
@@ -95,11 +96,11 @@ function withStore(io: CliIo, run: (store: Store) => number): number {
     io.stderr(`No database at ${path}. Is MAILMCP_DATA_DIR right?\n`);
     return EXIT_FAILURE;
   }
-  const store = Store.open(path);
+  const opened = GrantStore.openExisting(path);
   try {
-    return run(store);
+    return run(opened.grants);
   } finally {
-    store.close();
+    opened.close();
   }
 }
 

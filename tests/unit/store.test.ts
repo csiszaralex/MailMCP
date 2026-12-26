@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Store, type GrantRow } from '../../src/store/store.js';
+import { openTestStore, openVersion1 } from './store-fixture.js';
 
 const MINUTE = 60_000;
 
@@ -63,6 +64,68 @@ describe('Store grants', () => {
 
   it('does not revoke an unknown grant', () => {
     expect(memory().revokeGrant('missing', 1)).toBe(false);
+  });
+});
+
+describe('Store live grants', () => {
+  const NOW = 5_000;
+
+  it('liveGrants leaves out revoked, expired and already rotated grants', () => {
+    const store = memory();
+    const add = (id: string, createdAt: number, resource = GRANT.resource): void => {
+      store.insertGrant({ ...GRANT, id, createdAt, resource });
+    };
+    const token = (hash: string, grantId: string, kind: 'access' | 'refresh', at: number): void => {
+      store.insertToken({ hash, grantId, kind, expiresAt: at });
+    };
+    add('live', 1_000);
+    token('live-used', 'live', 'refresh', 9_000);
+    store.markTokenUsed('live-used', 2_000);
+    token('live-new', 'live', 'refresh', NOW + 1);
+    add('newer', 2_000);
+    token('newer', 'newer', 'refresh', 9_000);
+    add('newest', 2_000);
+    token('newest-1', 'newest', 'refresh', 9_000);
+    token('newest-2', 'newest', 'refresh', 9_000);
+    add('revoked', 1_000);
+    token('revoked', 'revoked', 'refresh', 9_000);
+    store.revokeGrant('revoked', 3_000);
+    add('expired', 1_000);
+    token('expired', 'expired', 'refresh', NOW);
+    add('rotated', 1_000);
+    token('rotated', 'rotated', 'refresh', 9_000);
+    store.markTokenUsed('rotated', 3_000);
+    add('access-only', 1_000);
+    token('access-only', 'access-only', 'access', 9_000);
+    add('no-token', 1_000);
+    add('other', 1_000, 'http://127.0.0.1:8787/mcp');
+    token('other', 'other', 'refresh', 9_000);
+
+    const live = store.liveGrants(GRANT.resource, NOW);
+    // Newest first, and a grant with two refresh tokens is listed once.
+    expect(live.map((g) => g.id)).toEqual(['newest', 'newer', 'live']);
+    expect(live[2]).toEqual({ ...GRANT, id: 'live', revokedAt: null });
+  });
+
+  it('revokeByResource touches only that resource', () => {
+    const store = memory();
+    store.insertGrant({ ...GRANT, id: 'a' });
+    // Signed in, but the code is not redeemed yet: no token, still revoked.
+    store.insertGrant({ ...GRANT, id: 'b' });
+    store.insertToken({ hash: 'a', grantId: 'a', kind: 'refresh', expiresAt: 9_000 });
+    store.insertGrant({ ...GRANT, id: 'earlier' });
+    store.revokeGrant('earlier', 2_000);
+    store.insertGrant({ ...GRANT, id: 'parent', resource: 'http://127.0.0.1:8787/mcp' });
+    store.insertGrant({ ...GRANT, id: 'longer', resource: `${GRANT.resource}-2` });
+
+    expect(store.revokeByResource(GRANT.resource, 7_000)).toBe(2);
+    expect(store.findGrant('a')?.revokedAt).toBe(7_000);
+    expect(store.findGrant('b')?.revokedAt).toBe(7_000);
+    // The time of the first revocation stays.
+    expect(store.findGrant('earlier')?.revokedAt).toBe(2_000);
+    expect(store.findGrant('parent')?.revokedAt).toBeNull();
+    expect(store.findGrant('longer')?.revokedAt).toBeNull();
+    expect(store.revokeByResource(GRANT.resource, 8_000)).toBe(0);
   });
 });
 
@@ -177,6 +240,40 @@ describe('Store TOTP steps', () => {
     expect(store.claimTotpStep(100, 0)).toBe(true);
     expect(store.claimTotpStep(100, 15 * MINUTE)).toBe(false);
     expect(store.claimTotpStep(100, 15 * MINUTE + 1)).toBe(true);
+  });
+});
+
+describe('Store and the schema versions', () => {
+  it.each([1, 2])('Store works on a database of either version (%i)', (version) => {
+    const db = version === 1 ? openVersion1() : openTestStore().db;
+    try {
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: version });
+      const store = new Store(db);
+      store.insertGrant(GRANT);
+      store.touchGrant('grant-a', 2_000);
+      store.insertToken({ hash: 'h1', grantId: 'grant-a', kind: 'refresh', expiresAt: 9_000 });
+      const grant = { ...GRANT, lastUsedAt: 2_000, revokedAt: null };
+      expect(store.listGrants()).toEqual([grant]);
+      expect(store.findGrant('grant-a')).toEqual(grant);
+      expect(store.findToken('h1')?.grant).toEqual(grant);
+      expect(store.liveGrants(GRANT.resource, 3_000)).toEqual([grant]);
+      expect(store.markTokenUsed('h1', 3_000)).toBe(true);
+      expect(store.revokeByResource(GRANT.resource, 4_000)).toBe(1);
+      expect(store.revokeGrant('grant-a', 5_000)).toBe(false);
+      store.pruneTokens(10_000);
+      expect(store.findToken('h1')).toBeUndefined();
+
+      store.recordLoginFailure('192.0.2.1', 1_000);
+      expect(store.countLoginFailures(0)).toBe(1);
+      expect(store.countLoginFailures(0, '192.0.2.1')).toBe(1);
+      expect(store.oldestLoginFailure(0, '192.0.2.1')).toBe(1_000);
+      store.clearLoginFailures('192.0.2.1');
+      expect(store.countLoginFailures(0)).toBe(0);
+      expect(store.claimTotpStep(100, 1_000)).toBe(true);
+      expect(store.claimTotpStep(100, 1_000)).toBe(false);
+    } finally {
+      db.close();
+    }
   });
 });
 
