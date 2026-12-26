@@ -6,6 +6,7 @@ import { AUTHORIZATION_SERVER_METADATA_PATH } from './auth/resources.js';
 import { base32Encode, newTotpSecret, otpauthUri } from './auth/totp.js';
 import { loadHealthTarget, type HealthTarget } from './config/runtime.js';
 import { errorClass } from './log.js';
+import { newDataKey } from './store/secret-box.js';
 import { DEFAULT_DATA_DIR, Store, storePath } from './store/store.js';
 
 /** D36: the operator commands. Everything the commands touch comes through this object. */
@@ -32,6 +33,7 @@ const USAGE = `Usage: pnpm cli <command>
 Commands:
   hash-password          Read a password and print its argon2id hash
   totp-setup [account]   Print a new TOTP secret and its otpauth:// URI (default account: admin)
+  data-key               Print a new key that encrypts the saved mailbox passwords
   tokens list            List the OAuth grants
   tokens revoke <id>     Revoke a grant
   health                 Check that the server answers (the Docker healthcheck)
@@ -69,6 +71,14 @@ function totpSetupCommand(account: string, io: CliIo): number {
   io.stdout(`${base32Encode(secret)}\n${otpauthUri(secret, account)}\n`);
   io.stderr(
     'Put the first line into MAILMCP_TOTP_SECRET and add the second to your authenticator app.\n',
+  );
+  return EXIT_OK;
+}
+
+function dataKeyCommand(io: CliIo): number {
+  io.stdout(`${newDataKey()}\n`);
+  io.stderr(
+    'Put this into MAILMCP_DATA_KEY and keep a copy: without it the saved mailbox passwords are lost.\n',
   );
   return EXIT_OK;
 }
@@ -188,6 +198,8 @@ async function dispatch(args: readonly string[], io: CliIo): Promise<number> {
       return hashPasswordCommand(io);
     case 'totp-setup':
       return totpSetupCommand(first ?? 'admin', io);
+    case 'data-key':
+      return dataKeyCommand(io);
     case 'health':
       return healthCommand(io);
     case 'tokens':

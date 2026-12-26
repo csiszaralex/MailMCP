@@ -5,10 +5,12 @@ import {
   isLoopbackHost,
   loadHealthTarget,
   loadRuntime,
+  parseDataKey,
   parseDebug,
   parsePort,
 } from '../../src/config/runtime.js';
 import { MailError } from '../../src/errors.js';
+import { DATA_KEY_BYTES } from '../../src/store/secret-box.js';
 
 const HASH = hashPassword('correct horse battery staple');
 const SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
@@ -204,6 +206,33 @@ describe('isLoopbackHost', () => {
     for (const host of ['0.0.0.0', 'mail.example.com', '192.168.1.5', '']) {
       expect(isLoopbackHost(host)).toBe(false);
     }
+  });
+});
+
+describe('parseDataKey', () => {
+  /** 0xff bytes encode to slashes, which is where base64 and its url-safe form differ. */
+  const encoded = (bytes: number): string => Buffer.alloc(bytes, 0xff).toString('base64');
+
+  it('decodes 32 bytes of base64', () => {
+    expect(parseDataKey(encoded(DATA_KEY_BYTES))).toEqual(Buffer.alloc(DATA_KEY_BYTES, 0xff));
+  });
+
+  it.each([
+    ['an empty value', ''],
+    ['31 bytes', encoded(31)],
+    ['33 bytes', encoded(33)],
+    ['trailing garbage', `${encoded(32)}!`],
+    ['a trailing line break', `${encoded(32)}\n`],
+    ['a missing padding', encoded(32).replace('=', '')],
+    ['the url-safe form', encoded(32).replaceAll('/', '_')],
+  ])('refuses %s without quoting it', (_case, text) => {
+    expect(() => parseDataKey(text)).toThrow(
+      expect.objectContaining({
+        code: 'config_invalid',
+        message:
+          'MAILMCP_DATA_KEY must be 32 bytes in base64. Create one with the data-key command.',
+      }) as Error,
+    );
   });
 });
 

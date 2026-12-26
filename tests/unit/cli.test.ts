@@ -11,6 +11,8 @@ import { dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parsePasswordHash, verifyPassword } from '../../src/auth/password.js';
 import { runCli, type CliIo } from '../../src/cli.js';
+import { parseDataKey } from '../../src/config/runtime.js';
+import { DATA_KEY_BYTES } from '../../src/store/secret-box.js';
 import { Store, storePath } from '../../src/store/store.js';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0, 0);
@@ -139,6 +141,20 @@ describe('totp-setup', () => {
     const h = harness([]);
     expect(await runCli(['totp-setup', 'alex'], h.io)).toBe(0);
     expect(h.out()).toContain('otpauth://totp/MailMCP:alex?');
+  });
+});
+
+describe('data-key', () => {
+  it('prints a key parseDataKey accepts', async () => {
+    const h = harness([]);
+    expect(await runCli(['data-key'], h.io)).toBe(0);
+    const [key = '', ...rest] = h.out().split('\n');
+    // stdout holds the key alone, so it can be redirected into a file.
+    expect(rest).toEqual(['']);
+    expect(parseDataKey(key)).toHaveLength(DATA_KEY_BYTES);
+    expect(h.err()).toBe(
+      'Put this into MAILMCP_DATA_KEY and keep a copy: without it the saved mailbox passwords are lost.\n',
+    );
   });
 });
 
