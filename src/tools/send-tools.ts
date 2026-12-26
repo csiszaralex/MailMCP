@@ -18,6 +18,7 @@ import type { ToolDeps } from './read-tools.js';
 import { jsonResult, toolRunner, UNTRUSTED_NOTE } from './result.js';
 import {
   accountIdSchema,
+  accountNamer,
   accountsAllowing,
   levelWriter,
   messageTarget,
@@ -44,6 +45,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
   const allowed = accountsAllowing(scope, 'send');
   if (allowed.length === 0) return;
   const scoped = scope.scopedAccountId !== undefined;
+  const named = accountNamer(scope);
   const { inScope, requestedAccount } = scopeHelpers(scope);
   const writerOf = levelWriter(scope, deps, 'send');
   const run = toolRunner(deps.log);
@@ -58,11 +60,11 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
         'Send this saved draft as it is, instead of composing a new mail; give no other content field with it. Draft id from list_drafts or create_draft.',
       ),
   };
-  const sendMeta = {
+  const sendMeta = named({
     title: 'Send an email',
     description: `Sends a new mail, or with draftId a saved draft. ${IMMEDIATE} A new mail needs at least one recipient (to, cc or bcc). Attachments together at most ${ATTACHMENT_LIMIT_MB} MB decoded. ${RETURNS} ${UNTRUSTED_NOTE}`,
     annotations: SEND,
-  };
+  });
   const handleSend = (
     args: CompositionInput & { draftId?: string | undefined; account?: string | undefined },
     ctx: ServerContext,
@@ -137,7 +139,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
 
   server.registerTool(
     'reply',
-    {
+    named({
       title: 'Reply to an email',
       description: `Replies to a message in its conversation: threading headers, a "Re:" subject and the original quoted. Without to and cc the recipients are the Reply-To or From address of the original (the original's recipients if you sent it); replyAll adds its To and Cc addresses, without your own. get_message shows replyTo (empty when replies go to From), so you can check where a reply goes before sending it. ${IMMEDIATE} Attachments together at most ${ATTACHMENT_LIMIT_MB} MB decoded. ${RETURNS} ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({
@@ -152,7 +154,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
         includeSignature: compositionFields.includeSignature,
       }),
       annotations: SEND,
-    },
+    }),
     (args, ctx) =>
       run('reply', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
@@ -177,7 +179,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
 
   server.registerTool(
     'forward',
-    {
+    named({
       title: 'Forward an email',
       description: `Forwards a message: your note first, then a "Forwarded message" header block (From, Date, Subject, To) and the original text, with a "Fwd:" subject. The original's attachments go along; they count towards the limit of ${ATTACHMENT_LIMIT_MB} MB together with the attachments you add. ${IMMEDIATE} ${RETURNS} ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({
@@ -194,7 +196,7 @@ export function registerSendTools(server: McpServer, scope: ToolScope, deps: Too
         includeSignature: compositionFields.includeSignature,
       }),
       annotations: SEND,
-    },
+    }),
     (args, ctx) =>
       run('forward', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);

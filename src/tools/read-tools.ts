@@ -12,6 +12,7 @@ import { runHeavy, runHeavyIf } from './heavy.js';
 import { jsonResult, toolRunner, ToolFailure, UNTRUSTED_NOTE } from './result.js';
 import {
   accountIdSchema,
+  accountNamer,
   messageTarget,
   NO_TARGET,
   scopeHelpers,
@@ -54,6 +55,7 @@ function shape(message: MessageSummary, view: View): object {
 
 export function registerReadTools(server: McpServer, scope: ToolScope, deps: ToolDeps): void {
   const scoped = scope.scopedAccountId !== undefined;
+  const named = accountNamer(scope);
   const { inScope, requestedAccount, onlyAccount } = scopeHelpers(scope);
   const providerOf = (accountId: string): MailProvider => deps.providerFor(inScope(accountId).id);
   const run = toolRunner(deps.log);
@@ -67,12 +69,12 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
 
   server.registerTool(
     'list_accounts',
-    {
+    named({
       title: 'List mail accounts',
       description: `Lists the mail accounts available on this endpoint with their access level and, when the owner gave one, what each is for. ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({}),
       annotations: READ_ONLY,
-    },
+    }),
     () =>
       run('list_accounts', NO_TARGET, () =>
         Promise.resolve(
@@ -101,11 +103,11 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     pageToken: z.string().optional().describe('nextPageToken from the previous call.'),
     view: viewSchema.describe('ids: only ids; metadata: no subject; minimal: everything.'),
   };
-  const searchMeta = {
+  const searchMeta = named({
     title: 'Search mail',
     description: `Searches messages, newest first, across all accounts on this endpoint unless an account is given. Each result has a threadId for get_thread. ${UNTRUSTED_NOTE}`,
     annotations: READ_ONLY,
-  };
+  });
   const handleSearch = (args: {
     query: string;
     pageSize: number;
@@ -158,7 +160,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
 
   server.registerTool(
     'get_message',
-    {
+    named({
       title: 'Get a message',
       description: `Returns one message with its attachment list. format: plain (default), html, metadata or raw. ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({
@@ -166,7 +168,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
         format: formatSchema,
       }),
       annotations: READ_ONLY,
-    },
+    }),
     (args, ctx) =>
       run('get_message', messageTarget(args.messageId), async () => {
         // An invalid or foreign id fails here, before the call waits for the heavy slot.
@@ -187,7 +189,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
 
   server.registerTool(
     'get_thread',
-    {
+    named({
       title: 'Get a conversation',
       description: `Returns the messages of a conversation in chronological order: the newest ${String(THREAD_MESSAGE_LIMIT)} at most, with olderOmitted counting the older ones left out. format: plain (default), html or metadata; raw only through get_message. ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({
@@ -195,7 +197,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
         format: formatSchema,
       }),
       annotations: READ_ONLY,
-    },
+    }),
     (args, ctx) =>
       run('get_thread', threadTarget(args.threadId), async () => {
         const web = parseGmailWebRef(args.threadId);
@@ -216,12 +218,12 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
 
   server.registerTool(
     'download_attachment',
-    {
+    named({
       title: 'Download an attachment',
       description: `Returns an attachment file (max ${String(ATTACHMENT_LIMIT_BYTES / (1024 * 1024))} MB, the decoded file). Take attachmentId from get_message. ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({ messageId: z.string(), attachmentId: z.string() }),
       annotations: READ_ONLY,
-    },
+    }),
     (args, ctx) =>
       run('download_attachment', messageTarget(args.messageId), async () => {
         const ref = decodeMessageId(args.messageId);
@@ -247,11 +249,11 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
   );
 
   // list_labels and list_drafts need one account
-  const labelsMeta = {
+  const labelsMeta = named({
     title: 'List labels and folders',
     description: `Lists Gmail labels or IMAP folders, with special-use flags such as \\Sent or \\Trash. ${UNTRUSTED_NOTE}`,
     annotations: READ_ONLY,
-  };
+  });
   const handleLabels = (args: { account?: string | undefined }) =>
     run('list_labels', accountTarget(args.account), async () =>
       jsonResult(await providerOf(onlyAccount(args.account)).listLabels()),
@@ -261,11 +263,11 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     pageSize: pageSizeSchema,
     pageToken: z.string().optional(),
   };
-  const draftsMeta = {
+  const draftsMeta = named({
     title: 'List drafts',
     description: `Lists draft messages, newest first. Read one with get_draft. ${UNTRUSTED_NOTE}`,
     annotations: READ_ONLY,
-  };
+  });
   const handleDrafts = (args: {
     pageSize: number;
     pageToken?: string | undefined;
@@ -305,12 +307,12 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
 
   server.registerTool(
     'get_draft',
-    {
+    named({
       title: 'Get a draft',
       description: `Returns one draft (an id from list_drafts). ${ATTACHMENT_SIZE_NOTE} ${UNTRUSTED_NOTE}`,
       inputSchema: z.object({ draftId: z.string(), format: formatSchema }),
       annotations: READ_ONLY,
-    },
+    }),
     (args, ctx) =>
       run('get_draft', messageTarget(args.draftId), async () => {
         const ref = decodeMessageId(args.draftId);
