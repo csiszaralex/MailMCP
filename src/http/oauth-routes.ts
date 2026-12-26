@@ -15,7 +15,7 @@ import {
   renderLoginPage,
 } from '../auth/login-page.js';
 import {
-  accountMcpPath,
+  endpointPath,
   AUTHORIZE_PATH,
   authorizationServerMetadata,
   AUTHORIZATION_SERVER_METADATA_PATH,
@@ -187,7 +187,7 @@ export function registerOAuthRoutes(app: Hono, deps: OAuthRouteDeps): void {
   );
   app.all(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}`, () => methodNotAllowed('GET, HEAD'));
   app.get(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}/:accountId`, (c) =>
-    metadata(prBodies.get(accountMcpPath(c.req.param('accountId')))),
+    metadata(prBodies.get(endpointPath(c.req.param('accountId')))),
   );
   app.all(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}/:accountId`, () =>
     methodNotAllowed('GET, HEAD'),

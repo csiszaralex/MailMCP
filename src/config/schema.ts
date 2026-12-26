@@ -1,7 +1,8 @@
 import * as z from 'zod';
+import { NAME_MAX_CHARS, NAME_PATTERN } from './names.js';
 
-/** Account ids appear in URLs (/mcp/<id>) and env var names, so keep them simple. */
-export const ACCOUNT_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+/** From the lowest to the highest. */
+export const ACCESS_LEVELS = ['read', 'draft', 'send'] as const;
 
 /** Longest account description (D52). */
 export const DESCRIPTION_MAX_CHARS = 200;
@@ -11,7 +12,8 @@ const endpointSchema = z.strictObject({
   port: z.int().min(1).max(65535),
 });
 
-const mailboxOverridesSchema = z
+/** Custom folder names (D58). */
+export const mailboxOverridesSchema = z
   .strictObject({
     drafts: z.string().min(1),
     sent: z.string().min(1),
@@ -25,10 +27,13 @@ const mailboxOverridesSchema = z
 const commonFields = {
   id: z
     .string()
-    .regex(ACCOUNT_ID_PATTERN, 'id must be 1-32 lowercase letters, digits or inner dashes'),
+    .regex(
+      NAME_PATTERN,
+      `id must be 1-${String(NAME_MAX_CHARS)} lowercase letters, digits or inner dashes`,
+    ),
   address: z.email(),
   username: z.string().min(1).optional(),
-  level: z.enum(['read', 'draft', 'send']),
+  level: z.enum(ACCESS_LEVELS),
   signature: z.string().optional(),
   // D52: what the account is for, in the owner's words; the model reads it in every tool that takes
   // an account, so one line.

@@ -9,6 +9,12 @@ export function levelAllows(have: AccessLevel, need: AccessLevel): boolean {
   return RANK[have] >= RANK[need];
 }
 
+/** The lower of the account's limit and the endpoint's own level; no own level is no access (D60). */
+export function effectiveLevel(limit: AccessLevel, own: AccessLevel | null): AccessLevel | null {
+  if (own === null) return null;
+  return levelAllows(limit, own) ? own : limit;
+}
+
 export function assertLevel(account: Account, need: AccessLevel): void {
   if (!levelAllows(account.level, need)) {
     throw new MailError(
