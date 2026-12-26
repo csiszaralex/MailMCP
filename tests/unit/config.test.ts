@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { loadConfig, passwordEnvName } from '../../src/config/load.js';
 import { DESCRIPTION_MAX_CHARS } from '../../src/config/schema.js';
 import { MailError } from '../../src/errors.js';
+import { testAccount } from './account-fixture.js';
 
 const VALID = `
 owner: alex
@@ -111,9 +112,10 @@ describe('loadConfig', () => {
 
   it('keeps passwords in a lookup apart from the accounts', () => {
     const config = loadConfig(VALID, ENV);
-    expect(config.passwordFor('personal')).toBe('p1');
-    expect(config.passwordFor('work-box')).toBe('p2');
-    expect(() => config.passwordFor('nope')).toThrow(/^No password is stored for this account\.$/);
+    expect(config.accounts.map((a) => config.passwordFor(a))).toEqual(['p1', 'p2']);
+    expect(() => config.passwordFor(testAccount({ key: 'nope' }))).toThrow(
+      /^No password is stored for this account\.$/,
+    );
   });
 
   it('keeps explicit IMAP settings, username and mailbox overrides', () => {

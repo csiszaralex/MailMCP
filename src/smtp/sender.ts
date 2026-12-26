@@ -51,12 +51,10 @@ export function smtpTransportOptions(
   };
 }
 
-/** The production sender: a fresh TLS transport per call, passwords from the lookup loadConfig built. */
+/** The production sender: a fresh TLS transport per call, passwords from the given lookup. */
 export function tlsSmtpSender(passwordFor: PasswordLookup, debug: boolean): SmtpSend {
   return async (account, raw, envelope) => {
-    const transport = createTransport(
-      smtpTransportOptions(account, passwordFor(account.key), debug),
-    );
+    const transport = createTransport(smtpTransportOptions(account, passwordFor(account), debug));
     try {
       const info = await transport.sendMail({
         envelope: { from: envelope.from, to: envelope.to },

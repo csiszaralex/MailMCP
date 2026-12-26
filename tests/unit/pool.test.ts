@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTH_BACKOFF_MS, ImapPool } from '../../src/imap/pool.js';
 import { IDLE_CLOSE_MS, type ImapClient } from '../../src/imap/client.js';
+import type { Account } from '../../src/config/types.js';
 import { MailError } from '../../src/errors.js';
 import type { ConnectionErrorRecord } from '../../src/log.js';
 import { testAccount } from './account-fixture.js';
 
-const ACCOUNT = testAccount({ key: 'k1', id: 'office', imap: { host: 'h', port: 993 } });
+const ACCOUNT = testAccount({
+  key: 'k1',
+  connectionKey: 'c1',
+  id: 'office',
+  imap: { host: 'h', port: 993 },
+});
+/** The same account after the owner changed its connection. */
+const CHANGED = { ...ACCOUNT, connectionKey: 'c2', imap: { host: 'h2', port: 993 } };
 
 interface FakeClient {
   client: ImapClient;
@@ -56,6 +64,31 @@ function sequence(fakes: FakeClient[]) {
     const next = fakes[i++];
     if (next === undefined) throw new Error('no more fake clients');
     return Promise.resolve(next.client);
+  });
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: Error) => void;
+}
+
+/** A promise the test settles by hand. */
+function deferred<T = void>(): Deferred<T> {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (err: Error) => void = () => undefined;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function rejectedLogin(): Error {
+  return Object.assign(new Error('Command failed'), {
+    authenticationFailed: true,
+    responseStatus: 'NO',
+    serverResponseCode: 'AUTHENTICATIONFAILED',
   });
 }
 
@@ -185,14 +218,9 @@ describe('ImapPool', () => {
 
   it('does not retry a rejected login until the back-off has passed', async () => {
     const fake = fakeClient();
-    const rejected = Object.assign(new Error('Command failed'), {
-      authenticationFailed: true,
-      responseStatus: 'NO',
-      serverResponseCode: 'AUTHENTICATIONFAILED',
-    });
     const connect = vi
       .fn<() => Promise<ImapClient>>()
-      .mockRejectedValueOnce(rejected)
+      .mockRejectedValueOnce(rejectedLogin())
       .mockResolvedValue(fake.client);
     const pool = new ImapPool(connect, 60_000);
     await expect(pool.use(ACCOUNT, () => Promise.resolve())).rejects.toMatchObject({
@@ -239,5 +267,160 @@ describe('ImapPool', () => {
     await pool.use(ACCOUNT, () => Promise.resolve());
     await pool.closeAll();
     expect(fake.logouts).toBe(1);
+  });
+
+  it('retire logs out an idle connection at once', async () => {
+    const fake = fakeClient();
+    const pool = new ImapPool(() => Promise.resolve(fake.client), 60_000);
+    await pool.use(ACCOUNT, () => Promise.resolve());
+    pool.retire('c1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.logouts).toBe(1);
+    // The idle timer is gone too, and a second retire finds nothing to close.
+    pool.retire('c1');
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(fake.logouts).toBe(1);
+  });
+
+  it('retire goes by the connection key, not by the account key or id', async () => {
+    const fake = fakeClient();
+    const pool = new ImapPool(() => Promise.resolve(fake.client), 60_000);
+    await pool.use(ACCOUNT, () => Promise.resolve());
+    pool.retire('k1');
+    pool.retire('office');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.logouts).toBe(0);
+  });
+
+  it('retire lets a running operation finish, then logs out', async () => {
+    const fake = fakeClient();
+    const pool = new ImapPool(() => Promise.resolve(fake.client), 60_000);
+    const gate = deferred<string>();
+    const running = pool.use(ACCOUNT, () => gate.promise);
+    await vi.advanceTimersByTimeAsync(0);
+    pool.retire('c1');
+    pool.retire('c1');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fake.logouts).toBe(0);
+    gate.resolve('done');
+    await expect(running).resolves.toBe('done');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.logouts).toBe(1);
+  });
+
+  it('a retired connection serves its old account until the last operation ends', async () => {
+    const fake = fakeClient();
+    const connect = sequence([fake]);
+    const pool = new ImapPool(connect, 60_000);
+    const [first, second] = [deferred(), deferred()];
+    const running = pool.use(ACCOUNT, () => first.promise);
+    await vi.advanceTimersByTimeAsync(0);
+    pool.retire('c1');
+    const late = pool.use(ACCOUNT, () => second.promise);
+    first.resolve();
+    await running;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.logouts).toBe(0);
+    second.resolve();
+    await late;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.logouts).toBe(1);
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('retire during the connect lets the waiting operation run, then logs out', async () => {
+    const fake = fakeClient();
+    const connecting = deferred<ImapClient>();
+    const pool = new ImapPool(() => connecting.promise, 60_000);
+    const running = pool.use(ACCOUNT, () => Promise.resolve('done'));
+    pool.retire('c1');
+    connecting.resolve(fake.client);
+    await expect(running).resolves.toBe('done');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.logouts).toBe(1);
+  });
+
+  it('an old account object used after retire gets a connection that still closes', async () => {
+    const fakes = [fakeClient(), fakeClient(), fakeClient()];
+    const pool = new ImapPool(sequence(fakes), 60_000);
+    await pool.use(ACCOUNT, () => Promise.resolve());
+    pool.retire('c1');
+    await pool.use(ACCOUNT, () => Promise.resolve());
+    await vi.advanceTimersByTimeAsync(60_001);
+    expect(fakes[1]?.logouts).toBe(1);
+
+    await pool.use(ACCOUNT, () => Promise.resolve());
+    pool.retire('c1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fakes[2]?.logouts).toBe(1);
+  });
+
+  it('closeAll logs out a retired connection that is still in use', async () => {
+    const fake = fakeClient();
+    const pool = new ImapPool(() => Promise.resolve(fake.client), 60_000);
+    void pool.use(ACCOUNT, () => new Promise<void>(() => undefined));
+    await vi.advanceTimersByTimeAsync(0);
+    pool.retire('c1');
+    await pool.closeAll();
+    expect(fake.logouts).toBe(1);
+  });
+
+  it('a new connectionKey is not held back by the old login back-off', async () => {
+    const connect = vi
+      .fn<(account: Account) => Promise<ImapClient>>()
+      .mockRejectedValueOnce(rejectedLogin())
+      .mockResolvedValue(fakeClient().client);
+    const pool = new ImapPool(connect, 60_000);
+    await expect(pool.use(ACCOUNT, () => Promise.resolve())).rejects.toThrow('Command failed');
+    await expect(pool.use(CHANGED, () => Promise.resolve('in'))).resolves.toBe('in');
+    await expect(pool.use(ACCOUNT, () => Promise.resolve())).rejects.toThrow('not retrying');
+    expect(connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('an old login rejected after retire does not hold back the new connectionKey', async () => {
+    const oldLogin = deferred<ImapClient>();
+    const connect = vi
+      .fn<(account: Account) => Promise<ImapClient>>()
+      .mockReturnValueOnce(oldLogin.promise)
+      .mockResolvedValue(fakeClient().client);
+    const pool = new ImapPool(connect, 60_000);
+    const old = expect(pool.use(ACCOUNT, () => Promise.resolve())).rejects.toThrow(
+      'Command failed',
+    );
+    pool.retire('c1');
+    oldLogin.reject(rejectedLogin());
+    await old;
+    await expect(pool.use(CHANGED, () => Promise.resolve('in'))).resolves.toBe('in');
+  });
+
+  it('retire clears the back-off of the connection', async () => {
+    const connect = vi
+      .fn<() => Promise<ImapClient>>()
+      .mockRejectedValueOnce(rejectedLogin())
+      .mockResolvedValue(fakeClient().client);
+    const pool = new ImapPool(connect, 60_000);
+    await expect(pool.use(ACCOUNT, () => Promise.resolve())).rejects.toThrow('Command failed');
+    pool.retire('c1');
+    await expect(pool.use(ACCOUNT, () => Promise.resolve('in'))).resolves.toBe('in');
+  });
+
+  it('an old account object never shares a connection with the new one', async () => {
+    const [oldFake, newFake] = [fakeClient(), fakeClient()];
+    const connect = vi.fn((account: Account) =>
+      Promise.resolve(account === ACCOUNT ? oldFake.client : newFake.client),
+    );
+    const pool = new ImapPool(connect, 60_000);
+    const gate = deferred();
+    const running = pool.use(ACCOUNT, () => gate.promise);
+    await vi.advanceTimersByTimeAsync(0);
+    pool.retire('c1');
+    expect(await pool.use(CHANGED, (client) => Promise.resolve(client))).toBe(newFake.client);
+    expect(await pool.use(ACCOUNT, (client) => Promise.resolve(client))).toBe(oldFake.client);
+    gate.resolve();
+    await running;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(oldFake.logouts).toBe(1);
+    expect(newFake.logouts).toBe(0);
   });
 });

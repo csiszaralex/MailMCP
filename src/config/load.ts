@@ -74,8 +74,8 @@ export function loadConfig(
   }
 
   if (problems.length > 0) throw invalid(`- ${problems.join('\n- ')}`);
-  const passwordFor = (accountKey: string): string => {
-    const password = passwords.get(accountKey);
+  const passwordFor = (account: Account): string => {
+    const password = passwords.get(account.key);
     // Without the key: ImapPool puts this text into an error the model reads.
     if (password === undefined) throw new Error('No password is stored for this account.');
     return password;
