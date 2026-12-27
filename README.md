@@ -129,7 +129,7 @@ Visszaállítás:
 3. Indítsd el a szervert ugyanazzal a `MAILMCP_DATA_KEY` értékkel.
 4. Minden kliensben lépj be újra. A mentés óta végzett módosítások elvesznek.
 
-Ne indítsd el a szervert, amíg a mentés nincs a helyén: induláskor azonnal új mentést ír, és egy üres adatbázis felülírná a meglévőt.
+Ha a szerver a visszaállítás előtt már elindult egy hiányzó vagy régi (1-es sémájú) adatbázissal, a korábbi mentést `mailmcp-previous.sqlite` néven találod a `backup/` könyvtárban, és azt másold vissza. Csak a legutóbbi ilyet őrzi meg, ezért ne indítsd el többször, amíg az adatbázis nincs a helyén.
 
 ## Hogyan működik
 

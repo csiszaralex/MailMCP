@@ -26,10 +26,10 @@ import {
 import { mailAccess } from './mail/access.js';
 import { connectImap, ConnectionTester, verifySmtp } from './mail/connection-test.js';
 import { tlsSmtpSender } from './smtp/sender.js';
-import { backupPath, BackupSchedule, writeBackup } from './store/backup.js';
+import { BackupSchedule, writeBackup } from './store/backup.js';
 import { SecretBox } from './store/secret-box.js';
 import { openDatabase } from './store/startup.js';
-import { Store, type LoginSurface } from './store/store.js';
+import { backupPath, Store, type LoginSurface } from './store/store.js';
 
 /** How long shutdown waits for open requests and IMAP logouts before it exits anyway. */
 const SHUTDOWN_GRACE_MS = 5_000;

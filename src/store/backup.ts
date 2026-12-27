@@ -1,5 +1,5 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createSchema } from './schema.js';
 import { sideFilesOf } from './startup.js';
@@ -12,11 +12,6 @@ const DAY_MS = 86_400_000;
 
 /** Referenced tables first: the connection enforces foreign keys. */
 const TABLES = ['accounts', 'endpoints', 'endpoint_access', 'settings'];
-
-/** The file the nightly job of the host picks up while the server runs (D74). */
-export function backupPath(dataDir: string): string {
-  return join(dataDir, 'backup', 'mailmcp.sqlite');
-}
 
 /** Waits until the content of a file, or the names in a directory, are on the disk. */
 function sync(path: string, flags: string): void {

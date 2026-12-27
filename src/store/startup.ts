@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { open, readFile, rename, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { backup, type DatabaseSync } from 'node:sqlite';
 import { loadConfig } from '../config/load.js';
 import { newKey } from '../config/names.js';
@@ -8,12 +8,15 @@ import type { Config } from '../config/types.js';
 import { ConfigStore, type AccountRow, type EndpointRow } from './config-store.js';
 import { createSchema, migrateFrom1, openFile, openRaw, schemaVersion } from './schema.js';
 import type { SecretBox } from './secret-box.js';
-import { storePath } from './store.js';
+import { backupPath, storePath } from './store.js';
 
 type Env = Parameters<typeof loadConfig>[1];
 
 /** The version 1 database, kept next to the live one so that the old server can run again. */
 export const V1_COPY_NAME = 'mailmcp-v1.sqlite';
+
+/** The backup of an earlier database, kept next to the backup of the new one. */
+export const PREVIOUS_BACKUP_NAME = 'mailmcp-previous.sqlite';
 
 /** SQLITE_BUSY, the low byte of SQLite's extended result codes. */
 const SQLITE_BUSY = 5;
@@ -137,6 +140,24 @@ async function setAside(dataDir: string): Promise<void> {
   }
 }
 
+/**
+ * A start that builds the database anew has none of the changes an existing backup holds, and the
+ * server writes its first backup at once. Without this it would replace that one.
+ */
+async function keepPreviousBackup(dataDir: string): Promise<void> {
+  const current = backupPath(dataDir);
+  if (!existsSync(current)) return;
+  const kept = join(dirname(current), PREVIOUS_BACKUP_NAME);
+  try {
+    // SQLite would replay the WAL of an older file into this one.
+    await removeFiles(sideFilesOf(kept));
+    await rename(current, kept);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'unknown error';
+    throw new Error(`Cannot keep the previous backup as ${kept}: ${reason}`, { cause: err });
+  }
+}
+
 /** BEGIN IMMEDIATE: waits for another writer up to the connection's busy timeout. */
 function takeWriteLock(db: DatabaseSync): void {
   try {
@@ -192,6 +213,7 @@ export async function openDatabase(options: {
       throw new Error('Another process changed the database. Start again.');
     }
     if (version === 1) await setAside(dataDir);
+    if (version !== 2) await keepPreviousBackup(dataDir);
 
     if (version === 0) createSchema(db);
     if (version === 1) migrateFrom1(db);
