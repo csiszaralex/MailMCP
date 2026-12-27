@@ -1,13 +1,10 @@
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import type { Hono } from 'hono';
-import { MCP_PATH, resourceUrls } from '../src/auth/resources.js';
-import { MailError } from '../src/errors.js';
+import { MCP_PATH, resourceUrl } from '../src/auth/resources.js';
 import { ImapPool } from '../src/imap/pool.js';
 import { stderrLogger } from '../src/log.js';
-import { ImapMailProvider } from '../src/mail/imap-provider.js';
-import { ImapMailWriter } from '../src/mail/imap-writer.js';
-import type { ToolDeps } from '../src/server.js';
+import { mailAccess } from '../src/mail/access.js';
 import {
   connectAs,
   GREENMAIL_PASSWORD,
@@ -27,10 +24,10 @@ import {
 
 /**
  * The measured process of measure-attachment-memory.ts: the real HTTP app over a real local socket,
- * wired as src/main.ts wires it (ImapPool, ImapMailProvider, ImapMailWriter, createApp with the
- * OAuth gate), but with plaintext IMAP and SMTP to GreenMail (plainSmtpSend) and the in-memory auth
- * of createTestApp. Both accounts are at the send level, so the write tools exist. It runs nothing
- * else, so its memory is the server's memory.
+ * wired as src/main.ts wires it (ImapPool, mailAccess, createApp with the OAuth gate), but with
+ * plaintext IMAP and SMTP to GreenMail (plainSmtpSend) and the in-memory database of createTestApp.
+ * Both accounts are at the send level, so the write tools exist. It runs nothing else, so its memory
+ * is the server's memory.
  */
 
 const [host = '', imapPort = '', smtpPort = ''] = process.argv.slice(2) as Partial<ServerArgs>;
@@ -44,20 +41,7 @@ const accounts = [account, bob].map((a) => ({
 }));
 // One pool for every account, as in main.ts: one IMAP connection per account.
 const pool = new ImapPool(connectAs(GREENMAIL_PASSWORD));
-const providers = new Map(accounts.map((a) => [a.key, new ImapMailProvider(a, pool)]));
-const writers = new Map(
-  [...providers].map(([key, p]) => [key, new ImapMailWriter(p.account, pool, p, plainSmtpSend)]),
-);
-function lookup<T>(map: Map<string, T>, key: string): T {
-  const found = map.get(key);
-  if (found === undefined) throw new MailError('unknown_account', 'Unknown account.');
-  return found;
-}
-const deps: ToolDeps = {
-  providerFor: (key) => lookup(providers, key),
-  writerFor: (key) => lookup(writers, key),
-  log: stderrLogger,
-};
+const depsFor = mailAccess(pool, plainSmtpSend, stderrLogger);
 
 function memory(): Memory {
   const { rss, heapTotal, heapUsed, external, arrayBuffers } = process.memoryUsage();
@@ -101,13 +85,9 @@ const server = serve({
 server.on('listening', () => {
   const { port } = server.address() as AddressInfo;
   const publicUrl = new URL(`http://127.0.0.1:${String(port)}`);
-  const test = createTestApp(publicUrl, accounts, deps);
+  const test = createTestApp(publicUrl, accounts, depsFor);
   app = test.app;
-  const resource =
-    resourceUrls(
-      publicUrl,
-      accounts.map((a) => a.id),
-    ).get(MCP_PATH) ?? '';
+  const resource = resourceUrl(publicUrl, MCP_PATH);
   send({ type: 'ready', port, token: accessTokenFor(test.tokens, resource) });
 });
 

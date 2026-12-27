@@ -66,7 +66,9 @@ export interface AuthEventRecord {
     | 'token_issued'
     | 'token_refreshed'
     | 'refresh_reuse'
-    | 'code_reuse';
+    | 'code_reuse'
+    /** The endpoint of a sign-in form or a code was removed, moved or replaced meanwhile (D62). */
+    | 'endpoint_gone';
   /** The client_id URL (D47). */
   client: string | null;
   resource: string | null;

@@ -1,22 +1,23 @@
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { CimdResolver } from './auth/cimd.js';
-import { AuthorizationFlow } from './auth/flow.js';
+import { AuthorizationFlow, endpointLookup } from './auth/flow.js';
 import { LoginLimiter } from './auth/limiter.js';
-import { resourceUrls } from './auth/resources.js';
 import { TokenService } from './auth/tokens.js';
 import { loadConfig } from './config/load.js';
 import { loadRuntime } from './config/runtime.js';
-import { MailError } from './errors.js';
+import { buildSnapshot } from './config/snapshot.js';
+import type { PasswordLookup } from './config/types.js';
 import { createApp } from './http/app.js';
 import { tlsConnector } from './imap/client.js';
 import { ImapPool } from './imap/pool.js';
 import { errorClass, stderrAuthLogger, stderrHttpErrorLogger, stderrLogger } from './log.js';
-import { ImapMailProvider } from './mail/imap-provider.js';
-import { ImapMailWriter } from './mail/imap-writer.js';
-import type { ToolDeps } from './server.js';
+import { mailAccess } from './mail/access.js';
 import { tlsSmtpSender } from './smtp/sender.js';
+import { DATA_KEY_BYTES, SecretBox } from './store/secret-box.js';
+import { importRows } from './store/startup.js';
 import { Store, storePath } from './store/store.js';
 
 /** How long shutdown waits for open requests and IMAP logouts before it exits anyway. */
@@ -43,32 +44,27 @@ try {
 }
 
 const { host, port, debug } = runtime;
-const pool = new ImapPool(tlsConnector(config.passwordFor, debug));
-const providers = new Map(config.accounts.map((a) => [a.key, new ImapMailProvider(a, pool)]));
-const smtp = tlsSmtpSender(config.passwordFor, debug);
-const writers = new Map(
-  [...providers].map(([key, p]) => [key, new ImapMailWriter(p.account, pool, p, smtp)]),
-);
-function lookup<T>(map: Map<string, T>, key: string): T {
-  const found = map.get(key);
-  if (found === undefined) throw new MailError('unknown_account', 'Unknown account.');
-  return found;
-}
-const deps: ToolDeps = {
-  providerFor: (key) => lookup(providers, key),
-  writerFor: (key) => lookup(writers, key),
-  log: stderrLogger,
+// The accounts still come from the YAML at every start. The rows are never stored, so a key made
+// for this run is enough.
+const box = new SecretBox(randomBytes(DATA_KEY_BYTES));
+const rows = importRows(config, box);
+const snapshot = buildSnapshot(rows.accounts, rows.endpoints, runtime.publicUrl);
+const current = () => snapshot;
+const sealedPasswords = new Map(rows.accounts.map((row) => [row.key, row.sealedPassword]));
+const passwordFor: PasswordLookup = (account) => {
+  const sealed = sealedPasswords.get(account.key);
+  // Names nothing: ImapPool puts this text into an error the model reads.
+  if (sealed === undefined) throw new Error('No password is stored for this account.');
+  return box.openPassword(sealed, account);
 };
+const pool = new ImapPool(tlsConnector(passwordFor, debug));
+const depsFor = mailAccess(pool, tlsSmtpSender(passwordFor, debug), stderrLogger);
 
 const tokens = new TokenService(store, Date.now, stderrAuthLogger);
-// One map for both: the flow accepts exactly the resources the app serves.
-const resources = resourceUrls(
-  runtime.publicUrl,
-  config.accounts.map((a) => a.id),
-);
 const flow = new AuthorizationFlow({
   publicUrl: runtime.publicUrl,
-  resources: new Set(resources.values()),
+  // The same snapshot as the app's: the flow accepts exactly the resources the app serves.
+  endpointFor: endpointLookup(current),
   cimd: new CimdResolver(fetch, Date.now),
   tokens,
   limiter: new LoginLimiter(store, Date.now),
@@ -78,9 +74,10 @@ const flow = new AuthorizationFlow({
   clock: Date.now,
   log: stderrAuthLogger,
 });
-const app = createApp(config.accounts, deps, {
+const { app } = createApp({
   publicUrl: runtime.publicUrl,
-  resources,
+  current,
+  depsFor,
   oauth: {
     flow,
     tokens,
@@ -95,7 +92,7 @@ const pruneTimer = setInterval(() => {
 }, PRUNE_INTERVAL_MS);
 pruneTimer.unref();
 
-const accountCount = config.accounts.length;
+const accountCount = snapshot.accounts.length;
 const publicOrigin = runtime.publicUrl.origin;
 const server = serve({ fetch: app.fetch, hostname: host, port }, () => {
   process.stderr.write(

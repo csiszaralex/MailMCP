@@ -25,12 +25,13 @@ import {
   TOKEN_PATH,
 } from '../auth/resources.js';
 import { TokenGrantError, type TokenService } from '../auth/tokens.js';
+import type { Snapshot } from '../config/snapshot.js';
 import { clientIp } from './client-ip.js';
 
 export interface OAuthRouteDeps {
   publicUrl: URL;
-  /** MCP endpoint path ('/mcp', '/mcp/<id>') to its resource identifier, from resourceUrls. */
-  resources: ReadonlyMap<string, string>;
+  /** Names the endpoints that have protected resource metadata now. */
+  current: () => Snapshot;
   flow: AuthorizationFlow;
   tokens: TokenService;
   behindProxy: boolean;
@@ -159,37 +160,32 @@ function methodNotAllowed(allow: string): Response {
 export function registerOAuthRoutes(app: Hono, deps: OAuthRouteDeps): void {
   const asMetadata = authorizationServerMetadata(deps.publicUrl);
   const asBody = JSON.stringify(asMetadata);
-  const prBodies = new Map(
-    [...deps.resources].map(([path, resource]) => [
-      path,
+  const metadata = (body: string): Response =>
+    new Response(body, { headers: { ...METADATA_HEADERS, 'Content-Type': 'application/json' } });
+  const resourceMetadata = (path: string): Response => {
+    const endpoint = deps.current().byPath.get(path);
+    if (endpoint === undefined) return new Response('Not found', { status: 404 });
+    return metadata(
       JSON.stringify(
         buildOAuthProtectedResourceMetadata({
           oauthMetadata: asMetadata,
-          resourceServerUrl: new URL(resource),
+          resourceServerUrl: new URL(endpoint.resource),
           scopesSupported: [...SUPPORTED_SCOPES],
           resourceName: 'MailMCP',
         }),
       ),
-    ]),
-  );
-  const metadata = (body: string | undefined): Response =>
-    body === undefined
-      ? new Response('Not found', { status: 404 })
-      : new Response(body, {
-          headers: { ...METADATA_HEADERS, 'Content-Type': 'application/json' },
-        });
+    );
+  };
 
   // Hono answers HEAD with the GET handler, so the catch-all after it sees every other method.
   app.get(AUTHORIZATION_SERVER_METADATA_PATH, () => metadata(asBody));
   app.all(AUTHORIZATION_SERVER_METADATA_PATH, () => methodNotAllowed('GET, HEAD'));
-  app.get(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}`, () =>
-    metadata(prBodies.get(MCP_PATH)),
-  );
+  app.get(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}`, () => resourceMetadata(MCP_PATH));
   app.all(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}`, () => methodNotAllowed('GET, HEAD'));
-  app.get(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}/:accountId`, (c) =>
-    metadata(prBodies.get(endpointPath(c.req.param('accountId')))),
+  app.get(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}/:slug`, (c) =>
+    resourceMetadata(endpointPath(c.req.param('slug'))),
   );
-  app.all(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}/:accountId`, () =>
+  app.all(`${PROTECTED_RESOURCE_METADATA_PREFIX}${MCP_PATH}/:slug`, () =>
     methodNotAllowed('GET, HEAD'),
   );
 

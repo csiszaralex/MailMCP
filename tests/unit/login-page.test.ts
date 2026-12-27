@@ -11,6 +11,7 @@ const VIEW: LoginView = {
   clientHost: 'claude.ai',
   redirectHost: 'claude.ai',
   redirectOrigin: 'https://claude.ai',
+  endpointName: null,
   resource: 'https://mail.example/mcp',
   loopbackRedirect: false,
   error: undefined,
@@ -26,11 +27,21 @@ describe('renderLoginPage', () => {
     expect(html).toContain('callback.example');
   });
 
+  it('shows the display name on the sign-in page, escaped', () => {
+    const resource = 'https://mail.example/mcp/work';
+    const plain = renderLoginPage('req-1', { ...VIEW, resource, endpointName: 'Office mail' });
+    expect(plain).toContain(`wants access to Office mail (${resource})`);
+    const html = renderLoginPage('req-1', { ...VIEW, resource, endpointName: '<b>x</b>' });
+    expect(html).toContain(`wants access to &lt;b&gt;x&lt;/b&gt; (${resource})`);
+    expect(html).not.toContain('<b>');
+  });
+
   it('escapes every interpolated value', () => {
     const html = renderLoginPage('"><script>x</script>', {
       clientHost: '<script>alert(1)</script>',
       redirectHost: '<b>r</b>&',
       redirectOrigin: 'https://r.example',
+      endpointName: '<b>x</b>',
       resource: `https://x.example/'"`,
       loopbackRedirect: true,
       error: '<i>bad</i>',

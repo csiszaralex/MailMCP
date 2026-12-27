@@ -72,7 +72,7 @@ function required(env: Env, name: string): string {
 /**
  * The hosts on which the public URL may use http (D30). Narrower than isLoopbackHost: the MCP SDK's
  * buildOAuthProtectedResourceMetadata accepts an http issuer only on localhost and 127.0.0.1, so
- * http://[::1] would pass here and then stop the start-up.
+ * http://[::1] would pass here and then fail every request for that metadata.
  */
 const HTTP_PUBLIC_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost']);
 

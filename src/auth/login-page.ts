@@ -7,6 +7,8 @@ export interface LoginView {
   redirectHost: string;
   /** Origin of the redirect_uri: the login page's CSP must let the form's redirect go there. */
   redirectOrigin: string;
+  /** Display name of the endpoint, the owner's own text; null for the built-in /mcp. */
+  endpointName: string | null;
   resource: string;
   loopbackRedirect: boolean;
   error: string | undefined;
@@ -98,11 +100,13 @@ export function renderLoginPage(requestId: string, view: LoginView): string {
     ? `a program on this computer (${escapeHtml(view.redirectHost)})`
     : escapeHtml(view.redirectHost);
   const warning = `<p class="warning">The answer goes to ${destination}. Continue only if you started the sign-in yourself.</p>`;
+  const target =
+    view.endpointName === null ? view.resource : `${view.endpointName} (${view.resource})`;
   const error = view.error === undefined ? '' : `<p class="error">${escapeHtml(view.error)}</p>`;
   return page(
     'Sign in to MailMCP',
     `<h1>Sign in to MailMCP</h1>
-<p>${escapeHtml(view.clientHost)} wants access to ${escapeHtml(view.resource)}</p>
+<p>${escapeHtml(view.clientHost)} wants access to ${escapeHtml(target)}</p>
 <p>After sign-in you return to ${escapeHtml(view.redirectHost)}.</p>
 ${warning}
 ${error}

@@ -252,7 +252,7 @@ describe('send', () => {
   });
 
   it('sends a new mail from the account of a single-account endpoint', async () => {
-    // createApp builds /mcp/<id> with such a scope.
+    // McpEndpoints builds such a scope for an endpoint with one account.
     const res = await call(
       'send',
       { to: ['bob@example.org'], subject: 'Hi' },

@@ -3,17 +3,19 @@ import { Hono } from 'hono';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as z from 'zod';
 import { CimdResolver } from '../../src/auth/cimd.js';
-import { AuthorizationFlow } from '../../src/auth/flow.js';
+import { AuthorizationFlow, endpointLookup } from '../../src/auth/flow.js';
 import { LoginLimiter } from '../../src/auth/limiter.js';
 import { PAGE_HEADERS } from '../../src/auth/login-page.js';
 import { hashPassword, parsePasswordHash } from '../../src/auth/password.js';
-import { authorizationServerMetadata, resourceUrls } from '../../src/auth/resources.js';
+import { authorizationServerMetadata } from '../../src/auth/resources.js';
 import { TokenService } from '../../src/auth/tokens.js';
 import { totpAt } from '../../src/auth/totp.js';
 import { parseJsonText } from '../../src/boundary.js';
+import { buildSnapshot } from '../../src/config/snapshot.js';
 import type { AuthEventRecord } from '../../src/log.js';
 import { registerOAuthRoutes } from '../../src/http/oauth-routes.js';
 import { Store } from '../../src/store/store.js';
+import { accountRow, endpointRow } from './config-row-fixture.js';
 
 /** 15 seconds into a 30 second TOTP step, so a few seconds of test time stay in the same step. */
 const START = 1_800_000_015_000;
@@ -75,11 +77,12 @@ function setup(): Hono {
           })
         : new Response('not found', { status: 404 }),
     );
-  const resources = resourceUrls(PUBLIC_URL, ['a']);
+  const snapshot = buildSnapshot([accountRow('a')], [endpointRow('a', { a: 'read' })], PUBLIC_URL);
+  const current = () => snapshot;
   const tokens = new TokenService(store, clock, log);
   const flow = new AuthorizationFlow({
     publicUrl: PUBLIC_URL,
-    resources: new Set(resources.values()),
+    endpointFor: endpointLookup(current),
     cimd: new CimdResolver(fetchFn, clock),
     tokens,
     limiter: new LoginLimiter(store, clock),
@@ -92,7 +95,7 @@ function setup(): Hono {
   const app = new Hono();
   registerOAuthRoutes(app, {
     publicUrl: PUBLIC_URL,
-    resources,
+    current,
     flow,
     tokens,
     behindProxy: false,

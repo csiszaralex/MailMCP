@@ -1,13 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as z from 'zod';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { ACCESS_TOKEN_TTL_MS } from '../../src/auth/tokens.js';
-import { MAX_REQUEST_BODY_BYTES } from '../../src/http/app.js';
+import { totpAt } from '../../src/auth/totp.js';
+import { MAX_REQUEST_BODY_BYTES } from '../../src/http/mcp-endpoints.js';
 import {
   accessTokenFor,
   CLAUDE_CODE_ID,
   CLIENT_IP,
   createTestApp,
   LOCAL_HOST,
+  PASSWORD,
+  TOTP_SECRET,
   type TestApp,
 } from './auth-fixture.js';
 
@@ -188,7 +192,7 @@ describe('Bearer gate', () => {
     );
   });
 
-  it('refuses a /mcp/a token on /mcp and on /mcp/b (Review Focus 2)', async () => {
+  it('the token of one endpoint is refused on another and on /mcp', async () => {
     const test = setup();
     const token = accessTokenFor(test.tokens, resource('/mcp/a'));
     expect((await post(test, '/mcp/a', token)).status).toBe(200);
@@ -230,6 +234,134 @@ describe('Bearer gate', () => {
     const token = test.tokens.issue(grantId, CLIENT_IP).access_token;
     test.tokens.revokeGrant(grantId);
     expect((await post(test, '/mcp/a', token)).status).toBe(401);
+  });
+});
+
+describe('endpoints that change while the server runs', () => {
+  const REDIRECT = 'http://127.0.0.1:53124/callback';
+  /** RFC 7636 appendix B. */
+  const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+  const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+
+  function addEndpoint(test: TestApp, slug: string, name: string): string {
+    const input = { slug, name, access: new Map([['b', 'read' as const]]) };
+    const result = test.registry.saveEndpoint(null, input, undefined);
+    if (!result.ok) throw new Error('the endpoint was refused');
+    return result.value;
+  }
+
+  /** Deletes the endpoint `a` and creates another one at its URL. */
+  function replaceA(test: TestApp): void {
+    expect(test.registry.deleteEndpoint('key-a')).toBe(true);
+    addEndpoint(test, 'a', 'Another endpoint');
+  }
+
+  async function openForm(test: TestApp, path: string): Promise<string> {
+    const query = new URLSearchParams({
+      response_type: 'code',
+      client_id: CLAUDE_CODE_ID,
+      redirect_uri: REDIRECT,
+      code_challenge: CHALLENGE,
+      code_challenge_method: 'S256',
+      resource: resource(path),
+    });
+    const page = await test.fetch(`${ORIGIN}/authorize?${query.toString()}`);
+    expect(page.status).toBe(200);
+    return page.text();
+  }
+
+  function signIn(test: TestApp, page: string): Promise<Response> {
+    const request = /name="request" value="([^"]+)"/.exec(page)?.[1] ?? '';
+    const totp = totpAt(TOTP_SECRET, Math.floor(test.now() / 30_000));
+    return test.fetch(`${ORIGIN}/authorize`, {
+      method: 'POST',
+      headers: { origin: ORIGIN },
+      body: new URLSearchParams({ request, password: PASSWORD, totp }),
+    });
+  }
+
+  function redeem(test: TestApp, signedIn: Response): Promise<Response> {
+    const location = new URL(signedIn.headers.get('location') ?? '');
+    return test.fetch(`${ORIGIN}/token`, {
+      method: 'POST',
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: location.searchParams.get('code') ?? '',
+        client_id: CLAUDE_CODE_ID,
+        redirect_uri: REDIRECT,
+        code_verifier: VERIFIER,
+      }),
+    });
+  }
+
+  it('serves an endpoint created after the start, with its metadata, and 404s a deleted one', async () => {
+    const test = setup();
+    expect((await post(test, '/mcp/office')).status).toBe(404);
+    expect((await test.fetch(metadataUrl('/mcp/office'))).status).toBe(404);
+
+    const key = addEndpoint(test, 'office', 'Office mail');
+    const metadata = await test.fetch(metadataUrl('/mcp/office'));
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({ resource: resource('/mcp/office') });
+    const signedIn = await signIn(test, await openForm(test, '/mcp/office'));
+    const redeemed = await redeem(test, signedIn);
+    const token = z.object({ access_token: z.string() }).parse(await redeemed.json()).access_token;
+    const client = await connect(test, '/mcp/office', token);
+    expect(client.getServerVersion()?.title).toBe('MailMCP Office mail');
+    expect(client.getInstructions()).toContain('b@example.org');
+
+    expect(test.registry.deleteEndpoint(key)).toBe(true);
+    expect((await post(test, '/mcp/office', token)).status).toBe(404);
+    expect((await test.fetch(metadataUrl('/mcp/office'))).status).toBe(404);
+  });
+
+  it('a token for /mcp/a stops working when a is deleted, also after a new endpoint takes the slug', async () => {
+    const test = setup();
+    const token = accessTokenFor(test.tokens, resource('/mcp/a'));
+    expect((await post(test, '/mcp/a', token)).status).toBe(200);
+    expect(test.registry.deleteEndpoint('key-a')).toBe(true);
+    expect((await post(test, '/mcp/a', token)).status).toBe(404);
+    addEndpoint(test, 'a', 'Another endpoint');
+    expect((await post(test, '/mcp/a', token)).status).toBe(401);
+    const fresh = accessTokenFor(test.tokens, resource('/mcp/a'));
+    expect((await post(test, '/mcp/a', fresh)).status).toBe(200);
+  });
+
+  it('a sign-in form opened before the endpoint was replaced gives an error page and creates no grant', async () => {
+    const test = setup();
+    const createGrant = vi.spyOn(test.tokens, 'createGrant');
+    const page = await openForm(test, '/mcp/a');
+    replaceA(test);
+    const answer = await signIn(test, page);
+    expect(answer.status).toBe(400);
+    expect(await answer.text()).toContain('unknown or expired');
+    expect(createGrant).not.toHaveBeenCalled();
+  });
+
+  it('a code issued before the endpoint was replaced is not redeemed', async () => {
+    const test = setup();
+    const signedIn = await signIn(test, await openForm(test, '/mcp/a'));
+    expect(signedIn.status).toBe(302);
+    replaceA(test);
+    const answer = await redeem(test, signedIn);
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ error: 'invalid_grant' });
+  });
+
+  it('a code of an endpoint that changed its slug is not redeemed', async () => {
+    const test = setup();
+    const signedIn = await signIn(test, await openForm(test, '/mcp/a'));
+    const input = { slug: 'moved', name: 'a', access: new Map([['a', 'read' as const]]) };
+    expect(test.registry.saveEndpoint('key-a', input, undefined).ok).toBe(true);
+    expect((await redeem(test, signedIn)).status).toBe(400);
+  });
+
+  it('shows the display name on the sign-in page, escaped', async () => {
+    const test = setup();
+    addEndpoint(test, 'office', '<b>x</b>');
+    const page = await openForm(test, '/mcp/office');
+    expect(page).toContain(`wants access to &lt;b&gt;x&lt;/b&gt; (${resource('/mcp/office')})`);
+    expect(page).not.toContain('<b>');
   });
 });
 

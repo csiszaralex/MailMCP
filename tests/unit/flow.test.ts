@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CimdResolver } from '../../src/auth/cimd.js';
 import {
   AuthorizationFlow,
@@ -12,7 +12,6 @@ import {
 } from '../../src/auth/flow.js';
 import { LoginLimiter } from '../../src/auth/limiter.js';
 import { hashPassword, parsePasswordHash } from '../../src/auth/password.js';
-import { resourceUrls } from '../../src/auth/resources.js';
 import { TokenGrantError, TokenService } from '../../src/auth/tokens.js';
 import { totpAt } from '../../src/auth/totp.js';
 import type { AuthEventRecord } from '../../src/log.js';
@@ -70,6 +69,8 @@ interface Setup {
   flow: AuthorizationFlow;
   /** The deps of flow, for a second instance (a restarted server). */
   deps: AuthorizationFlowDeps;
+  /** What the server serves now, by resource; a test may change it. */
+  endpoints: Map<string, { key: string; name: string | null }>;
   tokens: TokenService;
   records: AuthEventRecord[];
   now: () => number;
@@ -101,9 +102,13 @@ function setup(): Setup {
     );
   };
   const tokens = new TokenService(store, clock, log);
+  const endpoints: Setup['endpoints'] = new Map([
+    [AGGREGATE, { key: 'mcp', name: null }],
+    [RESOURCE, { key: 'key-1', name: 'Office mail' }],
+  ]);
   const deps: AuthorizationFlowDeps = {
     publicUrl: PUBLIC_URL,
-    resources: new Set(resourceUrls(PUBLIC_URL, ['work']).values()),
+    endpointFor: (resource) => endpoints.get(resource),
     cimd: new CimdResolver(fetchFn, clock),
     tokens,
     limiter: new LoginLimiter(store, clock),
@@ -116,6 +121,7 @@ function setup(): Setup {
   return {
     flow: new AuthorizationFlow(deps),
     deps,
+    endpoints,
     tokens,
     records,
     now: clock,
@@ -217,6 +223,7 @@ describe('AuthorizationFlow start', () => {
         clientHost: 'claude.ai',
         redirectHost: '127.0.0.1:53124',
         redirectOrigin: 'http://127.0.0.1:53124',
+        endpointName: 'Office mail',
         resource: RESOURCE,
         loopbackRedirect: true,
         error: undefined,
@@ -240,6 +247,7 @@ describe('AuthorizationFlow start', () => {
     const started = await s.flow.start(authorizeParams({ resource: `${AGGREGATE}/` }), IP);
     if (started.kind !== 'login') throw new Error('expected a login page');
     expect(started.view.resource).toBe(AGGREGATE);
+    expect(started.view.endpointName).toBeNull();
   });
 
   it('shows an error page, never a redirect, for a foreign or missing client_id', async () => {
@@ -451,6 +459,47 @@ describe('AuthorizationFlow complete', () => {
     );
   });
 
+  it.each([
+    ['replaced by another at the same URL', { key: 'key-2', name: 'Office mail' }],
+    ['removed', undefined],
+  ])(
+    'a sign-in form opened before the endpoint was %s gives an error page and creates no grant',
+    async (_, now) => {
+      const s = setup();
+      const createGrant = vi.spyOn(s.tokens, 'createGrant');
+      const limiter = vi.spyOn(s.deps.limiter, 'check');
+      const requestId = await startLogin(s);
+      s.endpoints.delete(RESOURCE);
+      if (now !== undefined) s.endpoints.set(RESOURCE, now);
+      const input = { requestId, totp: rightCode(s.now()), ip: IP };
+      expect(expectErrorPage(s.flow.complete({ ...input, password: PASSWORD }))).toMatch(
+        /unknown or expired/,
+      );
+      // Not even a wrong password counts: the page is the same and the limiter is not asked.
+      expectErrorPage(s.flow.complete({ ...input, password: 'wrong password' }));
+      const refused = {
+        event: 'endpoint_gone',
+        client: CLAUDE_CODE_ID,
+        resource: RESOURCE,
+        ip: IP,
+        reason: 'sign-in refused',
+      };
+      expect(s.records).toEqual([refused, refused]);
+      expect(limiter).not.toHaveBeenCalled();
+      expect(createGrant).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a renamed endpoint keeps its open sign-in form and shows the new name', async () => {
+    const s = setup();
+    const requestId = await startLogin(s);
+    s.endpoints.set(RESOURCE, { key: 'key-1', name: 'New name' });
+    const wrong = { requestId, password: 'wrong', totp: '123456', ip: IP };
+    expect(s.flow.complete(wrong)).toMatchObject({ view: { endpointName: 'New name' } });
+    const right = { requestId, password: PASSWORD, totp: rightCode(s.now()), ip: IP };
+    expectRedirect(s.flow.complete(right));
+  });
+
   it('shows an error page for a request sealed by another flow instance (a restart)', async () => {
     const s = setup();
     const requestId = await startLogin(s);
@@ -512,6 +561,7 @@ describe('AuthorizationFlow complete', () => {
           clientHost: 'claude.ai',
           redirectHost: '127.0.0.1:53124',
           redirectOrigin: 'http://127.0.0.1:53124',
+          endpointName: 'Office mail',
           resource: RESOURCE,
           loopbackRedirect: true,
           error: 'Invalid password or code.',
@@ -595,6 +645,46 @@ describe('AuthorizationFlow complete', () => {
 });
 
 describe('AuthorizationFlow redeem', () => {
+  it.each([
+    ['issued before the endpoint was replaced', { key: 'key-2', name: 'Office mail' }],
+    ['of an endpoint that changed its slug', undefined],
+  ])('a code %s is not redeemed', async (_, now) => {
+    const s = setup();
+    const issue = vi.spyOn(s.tokens, 'issue');
+    const code = await codeFor(s);
+    const old = s.endpoints.get(RESOURCE);
+    if (old === undefined) throw new Error('no endpoint');
+    s.endpoints.delete(RESOURCE);
+    s.endpoints.set(`${RESOURCE}-new`, old);
+    if (now !== undefined) s.endpoints.set(RESOURCE, now);
+
+    expect(grantError(() => s.flow.redeem(redeemParams(code), IP)).code).toBe('invalid_grant');
+    expect(issue).not.toHaveBeenCalled();
+    expect(s.records.at(-1)).toEqual({
+      event: 'endpoint_gone',
+      client: CLAUDE_CODE_ID,
+      resource: RESOURCE,
+      ip: IP,
+      reason: 'code refused',
+    });
+    expect(JSON.stringify(s.records)).not.toContain(code);
+    // The grant is revoked for good, also if the endpoint gets its old URL back.
+    s.endpoints.set(RESOURCE, old);
+    expect(grantError(() => s.flow.redeem(redeemParams(code), IP)).code).toBe('invalid_grant');
+  });
+
+  it('a failed check does not revoke the grant, also while the endpoint is away', async () => {
+    const s = setup();
+    const code = await codeFor(s);
+    const old = s.endpoints.get(RESOURCE);
+    if (old === undefined) throw new Error('no endpoint');
+    s.endpoints.delete(RESOURCE);
+    const guess = redeemParams(code, { code_verifier: 'x'.repeat(43) });
+    expect(grantError(() => s.flow.redeem(guess, IP)).code).toBe('invalid_grant');
+    s.endpoints.set(RESOURCE, old);
+    expect(s.flow.redeem(redeemParams(code), IP).token_type).toBe('Bearer');
+  });
+
   it('issues tokens bound to the requested resource', async () => {
     const s = setup();
     const code = await codeFor(s);

@@ -13,7 +13,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { resourceUrls } from '../../src/auth/resources.js';
 import { loadConfig } from '../../src/config/load.js';
 import { buildSnapshot } from '../../src/config/snapshot.js';
 import { ConfigStore } from '../../src/store/config-store.js';
@@ -235,9 +234,12 @@ describe('openDatabase', () => {
   });
 
   it('keeps grants valid: the resources of the imported endpoints equal the old ones', async () => {
-    const old = resourceUrls(
-      PUBLIC_URL,
-      loadConfig(YAML, ENV).accounts.map((a) => a.id),
+    // What the server before the import derived from the account ids; live grants name these.
+    const old = new Map(
+      ['/mcp', ...loadConfig(YAML, ENV).accounts.map((a) => `/mcp/${a.id}`)].map((path) => [
+        path,
+        `${PUBLIC_URL.origin}${path}`,
+      ]),
     );
     const v1 = openVersion1(storePath(dir));
     for (const resource of old.values()) addGrant(v1, resource, resource);
