@@ -105,6 +105,16 @@ export function buildSnapshot(
   };
 }
 
+/** The connectionKeys whose account has to sign in to Google again since this change (D83). */
+export function signedOutConnectionKeys(previous: Snapshot, current: Snapshot): string[] {
+  const marked = ({ accounts }: Snapshot): string[] =>
+    accounts
+      .filter(({ signInNeeded }) => signInNeeded)
+      .map(({ sealedSecret }) => connectionKeyOf(sealedSecret));
+  const before = new Set(marked(previous));
+  return marked(current).filter((key) => !before.has(key));
+}
+
 /** The connectionKeys of `previous` that no account of `current` has any more (D66). */
 export function goneConnectionKeys(previous: Snapshot, current: Snapshot): string[] {
   const kept = new Set([...current.mailAccounts.values()].map((account) => account.connectionKey));

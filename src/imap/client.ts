@@ -23,7 +23,9 @@ import type {
   StatusQuery,
   StoreOptions,
 } from 'imapflow';
-import type { Account, PasswordLookup } from '../config/types.js';
+import type { Account, Credential, CredentialLookup } from '../config/types.js';
+import { withCredential } from '../mail/credentials.js';
+import { isCredentialRejection } from './login-errors.js';
 
 /**
  * The part of ImapFlow this project uses. Narrow on purpose: tests can fake it,
@@ -92,7 +94,7 @@ export const SOCKET_TIMEOUT_MS = 2 * IDLE_CLOSE_MS;
 /** TLS is mandatory and certificate checks cannot be turned off (spec: "Levelezőszerverek felé"). */
 export function imapConnectionOptions(
   account: Account,
-  password: string,
+  credential: Credential,
   debug: boolean,
 ): ImapFlowOptions {
   const implicitTls = account.imap.port === 993;
@@ -101,7 +103,11 @@ export function imapConnectionOptions(
     port: account.imap.port,
     secure: implicitTls,
     doSTARTTLS: implicitTls ? undefined : true,
-    auth: { user: account.username, pass: password },
+    // With an access token imapflow uses OAUTHBEARER or XOAUTH2, or fails: never a password login.
+    auth:
+      'password' in credential
+        ? { user: account.username, pass: credential.password }
+        : { user: account.username, accessToken: credential.accessToken },
     tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' },
     logger: debug ? protocolDebugLogger('imap', account.key) : false,
     disableAutoIdle: true,
@@ -110,11 +116,27 @@ export function imapConnectionOptions(
   };
 }
 
-/** The production factory: TLS connections, passwords from the given lookup. */
-export function tlsConnector(passwordFor: PasswordLookup, debug: boolean): ImapClientFactory {
-  return async (account) => {
-    const client = new ImapFlow(imapConnectionOptions(account, passwordFor(account), debug));
-    await client.connect();
-    return client;
-  };
+/** Connects with the given options. A refused access token is replaced once (withCredential). */
+export function imapConnector(
+  credentialFor: CredentialLookup,
+  optionsFor: (account: Account, credential: Credential) => ImapFlowOptions,
+): ImapClientFactory {
+  return (account) =>
+    withCredential(
+      credentialFor,
+      account,
+      async (credential) => {
+        const client = new ImapFlow(optionsFor(account, credential));
+        await client.connect();
+        return client;
+      },
+      isCredentialRejection,
+    );
+}
+
+/** The production factory: TLS connections, credentials from the given lookup. */
+export function tlsConnector(credentialFor: CredentialLookup, debug: boolean): ImapClientFactory {
+  return imapConnector(credentialFor, (account, credential) =>
+    imapConnectionOptions(account, credential, debug),
+  );
 }

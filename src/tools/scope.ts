@@ -11,8 +11,8 @@ import type { ToolDeps } from './read-tools.js';
 export interface ToolScope {
   /**
    * The accounts the endpoint serves, with their effective level. Ask the mail layer by
-   * account.key and never hand it one of these objects: a password is looked up by the mail
-   * layer's own account object (PasswordLookup).
+   * account.key and never hand it one of these objects: a credential is looked up by the mail
+   * layer's own account object (CredentialLookup).
    */
   accounts: readonly Account[];
   /** The built-in /mcp: always takes the account parameter and has no title (D63). */

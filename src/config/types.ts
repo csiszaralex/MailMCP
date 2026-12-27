@@ -48,14 +48,24 @@ export interface Secret {
   value: string;
 }
 
+/** What a mail server is given at a login. Never a Google refresh token. */
+export type Credential =
+  | { password: string }
+  | {
+      accessToken: string;
+      /** Just issued, so a refusal is not about its age. */
+      fresh: boolean;
+    };
+
 /**
- * An account's IMAP/SMTP password. Kept out of Account, so code that gets accounts never holds it.
- * It takes the account object, not a key, so a lookup can tell an old version from the new one.
+ * Kept out of Account, so code that gets accounts never holds a credential. It takes the account
+ * object, not a key, so a lookup can tell an old version from the new one. `refused` is the access
+ * token the server has just refused: it is not given again.
  */
-export type PasswordLookup = (account: Account) => string;
+export type CredentialLookup = (account: Account, refused?: string) => Promise<Credential>;
 
 export interface Config {
   accounts: Account[];
-  /** Only for the connection factory; never hand it to the tool layer. */
-  passwordFor: PasswordLookup;
+  /** Only for the import into the database; never hand it to the tool layer. */
+  passwordFor: (account: Account) => string;
 }

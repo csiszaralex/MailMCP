@@ -237,6 +237,34 @@ describe('ImapPool', () => {
     expect(connect).toHaveBeenCalledTimes(2);
   });
 
+  it('names no password in the back-off of a Google account', async () => {
+    const google = testAccount({
+      id: 'shop',
+      connectionKey: 'g1',
+      provider: 'gmail',
+      auth: 'google',
+    });
+    const connect = vi.fn<() => Promise<ImapClient>>().mockRejectedValueOnce(rejectedLogin());
+    const pool = new ImapPool(connect, 60_000);
+    await expect(pool.use(google, () => Promise.resolve())).rejects.toThrow('Command failed');
+    await expect(pool.use(google, () => Promise.resolve())).rejects.toThrow(
+      'The mail server rejected the login for account "shop"; not retrying for 300 more seconds. Google refused a new access token too.',
+    );
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes a MailError of the connect on as it is, and does not hold the next login back', async () => {
+    const signedOut = new MailError('login_required', 'signed out');
+    const fake = fakeClient();
+    const connect = vi
+      .fn<() => Promise<ImapClient>>()
+      .mockRejectedValueOnce(signedOut)
+      .mockResolvedValue(fake.client);
+    const pool = new ImapPool(connect, 60_000);
+    await expect(pool.use(ACCOUNT, () => Promise.resolve())).rejects.toBe(signedOut);
+    await expect(pool.use(ACCOUNT, () => Promise.resolve('in'))).resolves.toBe('in');
+  });
+
   it('retries at once after a transient login refusal', async () => {
     for (const refusal of [
       { responseStatus: 'NO', serverResponseCode: 'UNAVAILABLE' },

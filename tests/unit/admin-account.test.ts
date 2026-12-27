@@ -8,6 +8,7 @@ import {
   normalizeAccount,
   type AccountInput,
 } from '../../src/config/registry.js';
+import { GoogleError, type GoogleOAuth } from '../../src/google/oauth.js';
 import type { TestOutcome } from '../../src/mail/connection-test.js';
 import type { AccountRow } from '../../src/store/config-store.js';
 import { createAdminTest, formOf, unescape, type AdminTest } from './admin-fixture.js';
@@ -685,6 +686,53 @@ describe('the test button', () => {
     const failed = await (await test.request('/accounts/a', { cookie })).text();
     expect(toast(failed)).toBe(t.tTestBad('a', t.why.unreachable('mail.example.org')));
     expect(account('a')?.test?.result).toBe('unreachable');
+  });
+
+  describe('of a Google account', () => {
+    const REFRESH_TOKEN = 'SECRET-refresh';
+    let refresh: ReturnType<typeof vi.fn<GoogleOAuth['refresh']>>;
+
+    beforeEach(async () => {
+      test.main.db.close();
+      refresh = vi.fn<GoogleOAuth['refresh']>();
+      test = createAdminTest(undefined, false, { oauth: { refresh } });
+      cookie = await test.signIn();
+      const row = account('a');
+      if (row === undefined) throw new Error('no such account');
+      const secret = { auth: 'google', value: REFRESH_TOKEN } as const;
+      const input = { ...row, provider: 'gmail' } as const;
+      expect(test.main.registry.saveAccount('a', input, secret, null, undefined).ok).toBe(true);
+    });
+
+    it('tries an access token, never the stored refresh token', async () => {
+      const expiresAt = test.main.now() + 3_600_000;
+      refresh.mockResolvedValue({ accessToken: 'SECRET-access', expiresAt });
+      await post('/accounts/a/test', {});
+      expect(refresh.mock.calls).toEqual([[REFRESH_TOKEN]]);
+      expect(test.tester.logins).toMatchObject([
+        { account: { key: 'a' }, accessToken: 'SECRET-access' },
+      ]);
+      expect(JSON.stringify(test.tester.logins)).not.toContain(REFRESH_TOKEN);
+      expect(account('a')?.test?.result).toBe('ok');
+    });
+
+    it('writes no result when the owner has to sign in again', async () => {
+      refresh.mockRejectedValue(new GoogleError('invalid_grant'));
+      const response = await post('/accounts/a/test', {});
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe('/accounts/a');
+      expect(test.tester.logins).toEqual([]);
+      expect(account('a')).toMatchObject({ signInNeeded: true, test: null });
+      // No message either.
+      expect(await overview()).toContain('<div class="toasts" role="status"></div>');
+    });
+
+    it('stores that nothing answers when Google gives no token', async () => {
+      refresh.mockRejectedValue(new GoogleError('unavailable'));
+      await post('/accounts/a/test', {});
+      expect(account('a')).toMatchObject({ signInNeeded: false, test: { result: 'unreachable' } });
+      expect(toast(await overview())).toBe(t.tTestBad('a', t.why.unreachable(null)));
+    });
   });
 
   it('a test that was not allowed to log in leaves the stored result', async () => {

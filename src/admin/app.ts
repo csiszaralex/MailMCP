@@ -15,12 +15,12 @@ import {
 } from '../config/registry.js';
 import { effectiveLevel } from '../config/levels.js';
 import { BUILT_IN_ENDPOINT_KEY, type Endpoint } from '../config/snapshot.js';
-import type { AccessLevel, Secret } from '../config/types.js';
+import type { AccessLevel, CredentialLookup, Secret } from '../config/types.js';
 import { html } from '../html.js';
 import { clientIp } from '../http/client-ip.js';
 import type { Fields } from '../http/form-body.js';
 import { errorClass, type HttpErrorLogger } from '../log.js';
-import type { ConnectionTester } from '../mail/connection-test.js';
+import { testSaved, type ConnectionTester } from '../mail/connection-test.js';
 import {
   accountToTest,
   byFormField,
@@ -64,6 +64,8 @@ export interface AdminDeps {
   registry: Registry;
   tokens: TokenService;
   tester: Pick<ConnectionTester, 'test'>;
+  /** The mail layer's own, for testing what is saved. */
+  credentialFor: CredentialLookup;
   behindProxy: boolean;
   /** The connection's peer address; injected so tests need no real Node server. */
   remoteAddress: (c: Context) => string | undefined;
@@ -283,7 +285,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
 
     const anyway = form.anyway !== undefined;
     if (password !== undefined && !(anyway && outcome !== null)) {
-      outcome = await deps.tester.test(accountToTest(account), password);
+      outcome = await deps.tester.test(accountToTest(account), { password });
       testedAt = deps.clock();
       if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
       const later = review();
@@ -484,13 +486,16 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
   app.post('/accounts/:key', (c) => saveAccount(c, c.req.param('key')));
   app.post('/accounts/:key/test', async (c) => {
     const key = c.req.param('key');
-    // The password of this very object, tried with its own servers; the result is only stored if
+    // The credential of this very object, tried with its own servers; the result is only stored if
     // the account still has that connection.
     const account = registry.current().mailAccounts.get(key);
     if (account === undefined) return missing(c);
-    const outcome = await deps.tester.test(account, registry.secretFor(account).value);
+    const outcome = await testSaved(deps.tester, account, deps.credentialFor);
     if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
     if (!registry.current().mailAccounts.has(key)) return missing(c);
+    const back = `/accounts/${encodeURIComponent(key)}`;
+    // Says nothing about the connection, so no result is stored: the account is marked (D83).
+    if (outcome.result === 'login_required') return c.redirect(back, 303);
 
     const t = textsOf(c);
     const why = whyNot(t, outcome, account);
@@ -498,7 +503,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
       why === undefined
         ? { tone: 'ok', text: t.tTestOk(account.name) }
         : { tone: 'bad', text: t.tTestBad(account.name, why) };
-    // 'limited' says nothing about this password: no login was tried.
+    // 'limited' says nothing about this credential: no login was tried.
     if (outcome.result !== 'limited') {
       const test = testRecord(outcome, deps.clock());
       if (registry.setTest(key, account.connectionKey, test)) {
@@ -507,7 +512,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
         c.var.session.flash = { tone: 'bad', text: t.tTestMoved(account.name) };
       }
     }
-    return c.redirect(`/accounts/${encodeURIComponent(key)}`, 303);
+    return c.redirect(back, 303);
   });
   app.post('/accounts/:key/delete', (c) => {
     const key = c.req.param('key');

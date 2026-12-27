@@ -3,8 +3,11 @@ import { createAdminApp } from '../../src/admin/app.js';
 import type { CredentialChecker } from '../../src/auth/credentials.js';
 import { totpAt } from '../../src/auth/totp.js';
 import type { Account } from '../../src/config/types.js';
+import type { GoogleOAuth } from '../../src/google/oauth.js';
+import { GoogleTokens } from '../../src/google/tokens.js';
 import type { HttpErrorRecord } from '../../src/log.js';
 import type { ConnectionTester, TestOutcome } from '../../src/mail/connection-test.js';
+import { credentialLookup } from '../../src/mail/credentials.js';
 import {
   CLIENT_IP,
   createTestApp,
@@ -31,7 +34,8 @@ export interface AdminRequest {
 
 /** Stands in for ConnectionTester: no mail server, and every test succeeds until `answer` is set. */
 export interface FakeTester {
-  logins: { account: Account; password: string }[];
+  /** With the fields of the Credential it got. */
+  logins: { account: Account; password?: string; accessToken?: string }[];
   answer: () => TestOutcome | Promise<TestOutcome>;
 }
 
@@ -92,8 +96,15 @@ export function cookieOf(response: Response): string {
 export function createAdminTest(
   adminUrl: URL = ADMIN_URL,
   behindProxy = false,
-  /** For a test with a real mail server: its own public side and a real tester. */
-  own: { main?: TestApp; tester?: Pick<ConnectionTester, 'test'> } = {},
+  /**
+   * For a test with a real mail server: its own public side and a real tester. `oauth` stands in for
+   * Google, which is not set up without it.
+   */
+  own: {
+    main?: TestApp;
+    tester?: Pick<ConnectionTester, 'test'>;
+    oauth?: Pick<GoogleOAuth, 'refresh'>;
+  } = {},
 ): AdminTest {
   const main = own.main ?? createTestApp();
   const records: AdminLogRecord[] = [];
@@ -101,6 +112,13 @@ export function createAdminTest(
   const credentials = credentialsFor(main.store, main.now, 'admin');
   const tester: FakeTester = { logins: [], answer: () => ({ result: 'ok' }) };
   let ip = CLIENT_IP;
+  const googleTokens = new GoogleTokens({
+    oauth: own.oauth,
+    registry: main.registry,
+    adminUrl,
+    clock: main.now,
+    log: () => undefined,
+  });
   const app = createAdminApp({
     adminUrl,
     credentials,
@@ -108,11 +126,12 @@ export function createAdminTest(
     registry: main.registry,
     tokens: main.tokens,
     tester: own.tester ?? {
-      test: async (account, password) => {
-        tester.logins.push({ account, password });
+      test: async (account, credential) => {
+        tester.logins.push({ account, ...credential });
         return tester.answer();
       },
     },
+    credentialFor: credentialLookup(main.registry, googleTokens),
     behindProxy,
     remoteAddress: () => ip,
     log: (record) => {
