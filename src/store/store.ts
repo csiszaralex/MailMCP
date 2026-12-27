@@ -14,6 +14,11 @@ export function storePath(dataDir: string): string {
   return join(dataDir, STORE_FILE_NAME);
 }
 
+/** The file the nightly job of the host picks up while the server runs (D74). */
+export function backupPath(dataDir: string): string {
+  return join(dataDir, 'backup', STORE_FILE_NAME);
+}
+
 /** How long login failures and used TOTP steps are kept (D34). */
 export const FAILURE_WINDOW_MS = 15 * 60_000;
 

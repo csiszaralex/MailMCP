@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hashPassword } from '../../src/auth/password.js';
 import { TokenService } from '../../src/auth/tokens.js';
 import { base32Decode, totpAt } from '../../src/auth/totp.js';
-import { backupPath } from '../../src/store/backup.js';
+import { backupPath } from '../../src/store/store.js';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { inTransaction, openFile } from '../../src/store/schema.js';
 import { newDataKey, SecretBox } from '../../src/store/secret-box.js';

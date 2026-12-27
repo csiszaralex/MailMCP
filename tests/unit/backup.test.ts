@@ -3,17 +3,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  BACKUP_DELAY_MS,
-  backupPath,
-  BackupSchedule,
-  writeBackup,
-} from '../../src/store/backup.js';
+import { BACKUP_DELAY_MS, BackupSchedule, writeBackup } from '../../src/store/backup.js';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { inTransaction, openFile } from '../../src/store/schema.js';
 import { SecretBox } from '../../src/store/secret-box.js';
 import { openDatabase } from '../../src/store/startup.js';
-import { storePath } from '../../src/store/store.js';
+import { backupPath, storePath } from '../../src/store/store.js';
 import { accountRow, endpointRow } from './config-row-fixture.js';
 import { openVersion2, schemaOf } from './store-fixture.js';
 

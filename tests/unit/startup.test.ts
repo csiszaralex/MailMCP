@@ -18,8 +18,14 @@ import { buildSnapshot } from '../../src/config/snapshot.js';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { inTransaction, migrateFrom1, openFile } from '../../src/store/schema.js';
 import { SecretBox } from '../../src/store/secret-box.js';
-import { importRows, openDatabase, V1_COPY_NAME } from '../../src/store/startup.js';
-import { storePath } from '../../src/store/store.js';
+import {
+  importRows,
+  openDatabase,
+  PREVIOUS_BACKUP_NAME,
+  V1_COPY_NAME,
+} from '../../src/store/startup.js';
+import { writeBackup } from '../../src/store/backup.js';
+import { backupPath, storePath } from '../../src/store/store.js';
 import { openVersion1, schemaOf } from './store-fixture.js';
 
 const PUBLIC_URL = new URL('https://mail.example.com');
@@ -399,6 +405,58 @@ describe('openDatabase', () => {
     expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 2 } });
     expect(contentOf(copyPath)).toEqual(before);
     expect(temporaryFiles()).toEqual([]);
+  });
+
+  describe('an existing backup', () => {
+    let kept: string;
+
+    beforeEach(async () => {
+      kept = join(dir, 'backup', PREVIOUS_BACKUP_NAME);
+      writeFileSync(accountsFile, YAML);
+      const { db } = await start();
+      writeBackup(db, backupPath(dir));
+      open.pop()?.close();
+      rmSync(accountsFile);
+    });
+
+    const loseDatabase = (): void => {
+      for (const suffix of ['', '-wal', '-shm']) rmSync(storePath(dir) + suffix, { force: true });
+    };
+
+    it('is kept when the start creates the database', async () => {
+      const before = contentOf(backupPath(dir));
+      loseDatabase();
+      const { db } = await start();
+      writeBackup(db, backupPath(dir));
+      expect(contentOf(kept)).toEqual(before);
+      expect(contentOf(backupPath(dir))).not.toEqual(before);
+    });
+
+    it('is kept when the start migrates a version 1 database', async () => {
+      const before = contentOf(backupPath(dir));
+      loseDatabase();
+      seedVersion1();
+      await startOnce();
+      expect(contentOf(kept)).toEqual(before);
+    });
+
+    it('stays the backup when the database is already version 2', async () => {
+      await startOnce();
+      expect(existsSync(backupPath(dir))).toBe(true);
+      expect(existsSync(kept)).toBe(false);
+    });
+
+    it('survives a start that fails after it was kept, and the next start', async () => {
+      const before = contentOf(backupPath(dir));
+      loseDatabase();
+      seedVersion1();
+      mkdirSync(join(kept, 'occupied'), { recursive: true });
+      expect(await failure(start())).toContain('Cannot keep the previous backup');
+      expect(contentOf(backupPath(dir))).toEqual(before);
+      rmSync(kept, { recursive: true });
+      await startOnce();
+      expect(contentOf(kept)).toEqual(before);
+    });
   });
 
   it('does not import twice, not even after every account was deleted', async () => {
