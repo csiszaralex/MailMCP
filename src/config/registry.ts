@@ -1,0 +1,532 @@
+import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import * as z from 'zod';
+import { endpointPath, resourceUrl } from '../auth/resources.js';
+import type { Clock } from '../auth/tokens.js';
+import {
+  ConfigStore,
+  type AccountRow,
+  type EndpointRow,
+  type TestRecord,
+} from '../store/config-store.js';
+import { GrantStore, type GrantRow } from '../store/grant-store.js';
+import { inTransaction } from '../store/schema.js';
+import { connectionKeyOf, type SecretBox } from '../store/secret-box.js';
+import { GMAIL_IMAP, GMAIL_SMTP } from './load.js';
+import { foldName, newKey } from './names.js';
+import { commonFields, displayNameSchema, serverAddressSchema } from './schema.js';
+import { buildSnapshot, type Endpoint, type Snapshot } from './snapshot.js';
+import type { AccessLevel, Account, PasswordLookup, Provider, ServerAddress } from './types.js';
+
+/**
+ * Why a value is refused. 'locked' is only for a slug a client is signed in on (D61); 'required' and
+ * 'password_again' (D56) are only for the password; 'stale' is only for 'key': what is stored
+ * changed after the form was built.
+ */
+export type FieldError = 'invalid' | 'taken' | 'locked' | 'required' | 'password_again' | 'stale';
+
+/**
+ * `changed` and `errors` name form fields: those of AccountFields plus 'password', or 'slug',
+ * 'name' and 'access'. An account or endpoint that is not there (any more), and the built-in /mcp
+ * where a stored endpoint is needed, is 'invalid' under the name of the parameter that carried its
+ * key: 'key', 'endpointKey' or 'accountKey'.
+ */
+export type Result<T> =
+  { ok: true; value: T; changed: string[] } | { ok: false; errors: Record<string, FieldError> };
+
+export interface AccountInput {
+  id: string;
+  name: string;
+  address: string;
+  /** Blank means the address. */
+  username: string;
+  provider: Provider;
+  /** Both servers are ignored for Gmail, which has fixed ones. */
+  imap: ServerAddress;
+  smtp: ServerAddress;
+  description: string | undefined;
+  signature: string | undefined;
+  limit: AccessLevel;
+  askBeforeSend: boolean;
+}
+
+export interface EndpointInput {
+  slug: string;
+  name: string;
+  /** By account key; an account that is gone is left out on save. */
+  access: ReadonlyMap<string, AccessLevel>;
+}
+
+/** An account's settings under the names the form, `errors` and `changed` use. */
+type AccountFields = Omit<AccountInput, 'imap' | 'smtp'> & {
+  imapHost: string;
+  imapPort: number;
+  smtpHost: string;
+  smtpPort: number;
+};
+
+/** A change to any of these needs the password again (D56). */
+export const CONNECTION_FIELDS = [
+  'address',
+  'provider',
+  'username',
+  'imapHost',
+  'imapPort',
+  'smtpHost',
+  'smtpPort',
+] as const satisfies readonly (keyof AccountFields)[];
+
+/**
+ * The rules accounts.yaml has too, plus the display name, under the names of AccountFields. The
+ * provider and askBeforeSend have no rule beyond their type.
+ */
+const accountSchema = z.object({
+  id: commonFields.id,
+  name: displayNameSchema,
+  address: commonFields.address,
+  username: commonFields.username,
+  imapHost: serverAddressSchema.shape.host,
+  imapPort: serverAddressSchema.shape.port,
+  smtpHost: serverAddressSchema.shape.host,
+  smtpPort: serverAddressSchema.shape.port,
+  description: commonFields.description,
+  signature: commonFields.signature,
+  limit: commonFields.level,
+});
+
+const endpointSchema = z.object({ slug: commonFields.id, name: displayNameSchema });
+
+type Errors = Record<string, FieldError>;
+
+/** The fields a failed check names, each as 'invalid'. */
+function invalidFields(error: z.ZodError | undefined): Errors {
+  return Object.fromEntries(
+    (error?.issues ?? []).map((issue) => [String(issue.path[0]), 'invalid' as const]),
+  );
+}
+
+const fail = (errors: Errors): { ok: false; errors: Errors } => ({ ok: false, errors });
+
+/** Undefined for an optional text that was left blank. */
+function optional(text: string | undefined): string | undefined {
+  return text === undefined || text.trim() === '' ? undefined : text;
+}
+
+/** The account as it is checked and saved: trimmed, with the defaults of its provider filled in. */
+export function normalizeAccount(input: AccountInput): AccountInput {
+  const address = input.address.trim();
+  const server = ({ host, port }: ServerAddress): ServerAddress => ({ host: host.trim(), port });
+  return {
+    id: input.id.trim(),
+    name: input.name.trim(),
+    address,
+    username: optional(input.username)?.trim() ?? address,
+    provider: input.provider,
+    imap: input.provider === 'gmail' ? GMAIL_IMAP : server(input.imap),
+    smtp: input.provider === 'gmail' ? GMAIL_SMTP : server(input.smtp),
+    description: optional(input.description)?.trim(),
+    // A form sends CRLF, which would make a stored signature look changed.
+    signature: optional(input.signature)?.replaceAll('\r\n', '\n'),
+    limit: input.limit,
+    askBeforeSend: input.askBeforeSend,
+  };
+}
+
+/** Names every field, so a stored row's key and password cannot come along. */
+function fieldsOf(account: AccountInput): AccountFields {
+  return {
+    id: account.id,
+    name: account.name,
+    address: account.address,
+    username: account.username,
+    provider: account.provider,
+    imapHost: account.imap.host,
+    imapPort: account.imap.port,
+    smtpHost: account.smtp.host,
+    smtpPort: account.smtp.port,
+    description: account.description,
+    signature: account.signature,
+    limit: account.limit,
+    askBeforeSend: account.askBeforeSend,
+  };
+}
+
+const REVISION_CHARS = 16;
+
+function revisionOf(values: readonly (string | number | boolean | null)[]): string {
+  return createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, REVISION_CHARS);
+}
+
+/**
+ * Names the version of an account a form was built from, so a save cannot undo a change made since.
+ * It hashes what saveAccount overwrites: the values of AccountFields and the connectionKey, which is
+ * new with every new password. No password, sealed or not, goes in, so a page may carry it. The test
+ * result is left out: a test that finishes meanwhile must not refuse the save.
+ */
+export function accountRevision(row: AccountRow): string {
+  return revisionOf([
+    ...Object.values(fieldsOf(row)).map((value) => value ?? null),
+    connectionKeyOf(row.sealedPassword),
+  ]);
+}
+
+/** The same for an endpoint: its slug, its name and its own levels in any order. Nothing is secret. */
+export function endpointRevision(endpoint: Pick<Endpoint, 'slug' | 'name' | 'own'>): string {
+  // One entry per account key, so the entries never compare equal.
+  const own = [...endpoint.own].sort(([a], [b]) => (a < b ? -1 : 1));
+  return revisionOf([endpoint.slug, endpoint.name, ...own.flat()]);
+}
+
+/** The names of the fields that differ; for a new account, of those that have a value. */
+function changedFields(old: AccountInput | undefined, next: AccountInput): string[] {
+  const before = new Map(old === undefined ? [] : Object.entries(fieldsOf(old)));
+  return Object.entries(fieldsOf(next))
+    .filter(([name, value]) => before.get(name) !== value)
+    .map(([name]) => name);
+}
+
+function sameAccess(
+  a: ReadonlyMap<string, AccessLevel>,
+  b: ReadonlyMap<string, AccessLevel>,
+): boolean {
+  return a.size === b.size && [...a].every(([key, level]) => b.get(key) === level);
+}
+
+/**
+ * The only way accounts and endpoints change while the server runs (D65). Every change is checked
+ * on fresh rows and written in one transaction, which also builds the new snapshot: if any of it
+ * throws, the database and the snapshot stay as they were.
+ */
+export class Registry {
+  readonly #db: DatabaseSync;
+  readonly #box: SecretBox;
+  readonly #publicUrl: URL;
+  readonly #clock: Clock;
+  readonly #logError: (err: Error) => void;
+  readonly #config: ConfigStore;
+  readonly #grants: GrantStore;
+  /**
+   * The sealed password each mail account object was built with. It is weak, so an old version goes
+   * away with the last request that holds it.
+   */
+  readonly #sealed = new WeakMap<Account, Uint8Array>();
+  readonly #listeners: ((change: { previous: Snapshot; current: Snapshot }) => void)[] = [];
+  #current: Snapshot;
+
+  constructor(deps: {
+    db: DatabaseSync;
+    box: SecretBox;
+    publicUrl: URL;
+    clock: Clock;
+    logError: (err: Error) => void;
+  }) {
+    this.#db = deps.db;
+    this.#box = deps.box;
+    this.#publicUrl = deps.publicUrl;
+    this.#clock = deps.clock;
+    this.#logError = deps.logError;
+    this.#config = new ConfigStore(deps.db);
+    this.#grants = new GrantStore(deps.db);
+    this.#current = inTransaction(this.#db, () => this.#readSnapshot());
+  }
+
+  /** A request takes it once and works from that one to its end (D65). */
+  current(): Snapshot {
+    return this.#current;
+  }
+
+  /**
+   * Called after a change is committed and current() is the new snapshot. A listener must not change
+   * the registry: the listeners after it would then hear of the newer change first.
+   */
+  onChange(listener: (change: { previous: Snapshot; current: Snapshot }) => void): void {
+    this.#listeners.push(listener);
+  }
+
+  /**
+   * For the IMAP and SMTP layers. Opens the password the account object itself was built with, for
+   * that object's own servers, so a request on an old snapshot never gets a newer password. Only
+   * the objects of Snapshot.mailAccounts work, not copies.
+   */
+  readonly passwordFor: PasswordLookup = (account) => {
+    const sealed = this.#sealed.get(account);
+    // Names nothing: ImapPool puts this text into an error the model reads.
+    if (sealed === undefined) throw new Error('No password is stored for this account object.');
+    return this.#box.openPassword(sealed, account);
+  };
+
+  /** What saveAccount would refuse now, by field; empty if nothing. Writes nothing. */
+  checkAccount(
+    key: string | null,
+    input: AccountInput,
+    passwordTyped: boolean,
+    basedOn: string | undefined,
+  ): Record<string, FieldError> {
+    return this.#reviewAccount(key, normalizeAccount(input), passwordTyped, basedOn).errors;
+  }
+
+  /**
+   * Adds an account (key null) or replaces the settings of one. An empty password keeps the saved
+   * one. `test` is the result of trying `password` with exactly this input, null if it was not
+   * tried. Without a password it is ignored and the old result stays, so that a result never
+   * describes a password it was not made with. `basedOn` is the accountRevision the form was built
+   * from: if the stored account differs by now, the save is 'stale'. Undefined skips that check.
+   */
+  saveAccount(
+    key: string | null,
+    input: AccountInput,
+    password: string | undefined,
+    test: TestRecord | null,
+    basedOn: string | undefined,
+  ): Result<string> {
+    const next = normalizeAccount(input);
+    const typed = password === '' ? undefined : password;
+    return this.#change((): Result<string> => {
+      const { old, errors } = this.#reviewAccount(key, next, typed !== undefined, basedOn);
+      if (Object.keys(errors).length > 0) return fail(errors);
+
+      const rowKey = old?.key ?? newKey();
+      const sealedPassword =
+        typed === undefined
+          ? old?.sealedPassword
+          : this.#box.sealPassword(typed, { ...next, key: rowKey });
+      // Only narrows the type: the review refuses a new account without a password.
+      if (sealedPassword === undefined) return fail({ password: 'required' });
+      const row: AccountRow = {
+        ...next,
+        key: rowKey,
+        sealedPassword,
+        // Not on the form (D58).
+        mailboxes: old?.mailboxes ?? {},
+        test: typed === undefined ? (old?.test ?? null) : test,
+      };
+      if (old === undefined) {
+        this.#config.insertAccount(row);
+        this.#closeImport();
+      } else {
+        this.#config.updateAccount(row);
+      }
+      const changed = changedFields(old, next);
+      if (typed !== undefined) changed.push('password');
+      return { ok: true, value: rowKey, changed };
+    });
+  }
+
+  /** The endpoints keep their own levels, so a limit raised again gives them back (D60). */
+  setLimit(key: string, level: AccessLevel): Result<string> {
+    return this.#change((): Result<string> => {
+      const row = this.#account(key);
+      if (row === undefined) return fail({ key: 'invalid' });
+      this.#config.updateAccount({ ...row, limit: level });
+      return { ok: true, value: key, changed: row.limit === level ? [] : ['limit'] };
+    });
+  }
+
+  /** The endpoints and their sign-ins stay. False if there is no such account. */
+  deleteAccount(key: string): boolean {
+    return this.#change(() => ({ ok: this.#config.deleteAccount(key) })).ok;
+  }
+
+  /**
+   * Stores a test result for the connection it was made with. False, and nothing stored, if the
+   * account is gone or has another connection or password by now.
+   */
+  setTest(key: string, connectionKey: string, test: TestRecord): boolean {
+    return this.#change(() => {
+      const row = this.#account(key);
+      if (row === undefined || connectionKeyOf(row.sealedPassword) !== connectionKey) {
+        return { ok: false };
+      }
+      this.#config.updateAccount({ ...row, test });
+      return { ok: true };
+    }).ok;
+  }
+
+  /** Adds an endpoint (key null) or replaces one. `basedOn` is as in saveAccount, by endpointRevision. */
+  saveEndpoint(
+    key: string | null,
+    input: EndpointInput,
+    basedOn: string | undefined,
+  ): Result<string> {
+    const slug = input.slug.trim();
+    const name = input.name.trim();
+    return this.#change((): Result<string> => {
+      const endpoints = this.#config.endpoints();
+      const old = endpoints.find((endpoint) => endpoint.key === key);
+      if (key !== null && old === undefined) return fail({ key: 'invalid' });
+      if (
+        old !== undefined &&
+        basedOn !== undefined &&
+        endpointRevision({ ...old, own: old.access }) !== basedOn
+      ) {
+        return fail({ key: 'stale' });
+      }
+
+      const now = this.#clock();
+      const errors = invalidFields(endpointSchema.safeParse({ slug, name }).error);
+      const moved = old?.slug !== slug;
+      if (
+        old !== undefined &&
+        moved &&
+        this.#grants.liveGrants(this.#resourceOf(old.slug), now).length > 0
+      ) {
+        errors.slug = 'locked';
+      } else if (endpoints.some((endpoint) => endpoint !== old && endpoint.slug === slug)) {
+        errors.slug = 'taken';
+      }
+      if (Object.keys(errors).length > 0) return fail(errors);
+
+      if (moved) {
+        // The old URL can still have a sign-in whose code was not redeemed yet. The new one must
+        // not inherit a grant from an earlier endpoint of that URL (D61).
+        if (old !== undefined) this.#grants.revokeByResource(this.#resourceOf(old.slug), now);
+        this.#grants.revokeByResource(this.#resourceOf(slug), now);
+      }
+      const accountKeys = new Set(this.#config.accounts().map((account) => account.key));
+      const row: EndpointRow = {
+        key: old?.key ?? newKey(),
+        slug,
+        name,
+        access: new Map([...input.access].filter(([accountKey]) => accountKeys.has(accountKey))),
+      };
+      if (old === undefined) {
+        this.#config.insertEndpoint(row);
+        this.#closeImport();
+      } else {
+        this.#config.updateEndpoint(row);
+      }
+
+      const changed: string[] = [];
+      if (moved) changed.push('slug');
+      if (old?.name !== name) changed.push('name');
+      if (!sameAccess(old?.access ?? new Map(), row.access)) changed.push('access');
+      return { ok: true, value: row.key, changed };
+    });
+  }
+
+  /** The endpoint's own level for one account; null takes the access away. */
+  setAccess(endpointKey: string, accountKey: string, level: AccessLevel | null): Result<string> {
+    return this.#change((): Result<string> => {
+      const endpoint = this.#endpoint(endpointKey);
+      if (endpoint === undefined) return fail({ endpointKey: 'invalid' });
+      if (this.#account(accountKey) === undefined) return fail({ accountKey: 'invalid' });
+      this.#config.setAccess(endpointKey, accountKey, level);
+      const same = (endpoint.access.get(accountKey) ?? null) === level;
+      return { ok: true, value: endpointKey, changed: same ? [] : ['access'] };
+    });
+  }
+
+  /** Also revokes every grant of its URL (D61). False if there is no such stored endpoint. */
+  deleteEndpoint(key: string): boolean {
+    return this.#change(() => {
+      const endpoint = this.#endpoint(key);
+      if (endpoint === undefined) return { ok: false };
+      this.#config.deleteEndpoint(key);
+      this.#grants.revokeByResource(this.#resourceOf(endpoint.slug), this.#clock());
+      return { ok: true };
+    }).ok;
+  }
+
+  /** The clients signed in on an endpoint, the built-in one included; none for an unknown key. */
+  liveGrants(endpointKey: string): GrantRow[] {
+    const endpoint = this.#current.endpoints.find(({ key }) => key === endpointKey);
+    return endpoint === undefined ? [] : this.#grants.liveGrants(endpoint.resource, this.#clock());
+  }
+
+  /** The one place with the rules of an account; `next` comes from normalizeAccount. */
+  #reviewAccount(
+    key: string | null,
+    next: AccountInput,
+    passwordTyped: boolean,
+    basedOn: string | undefined,
+  ): { old: AccountRow | undefined; errors: Errors } {
+    const accounts = this.#config.accounts();
+    const old = accounts.find((account) => account.key === key);
+    if (key !== null && old === undefined) return { old, errors: { key: 'invalid' } };
+    if (old !== undefined && basedOn !== undefined && accountRevision(old) !== basedOn) {
+      return { old, errors: { key: 'stale' } };
+    }
+
+    const fields = fieldsOf(next);
+    const errors = invalidFields(
+      accountSchema.safeParse({
+        ...fields,
+        // Left blank it is the address, and then a mistake there is one of the address only.
+        username: next.username === next.address ? undefined : next.username,
+      }).error,
+    );
+    const others = accounts.filter((account) => account !== old);
+    if (others.some((other) => other.id === next.id)) errors.id = 'taken';
+    if (others.some((other) => foldName(other.name) === foldName(next.name))) {
+      errors.name = 'taken';
+    }
+    if (!passwordTyped) {
+      if (old === undefined) {
+        errors.password = 'required';
+      } else {
+        const saved = fieldsOf(old);
+        if (CONNECTION_FIELDS.some((field) => saved[field] !== fields[field])) {
+          errors.password = 'password_again';
+        }
+      }
+    }
+    return { old, errors };
+  }
+
+  /**
+   * From the first account or endpoint added here, accounts.yaml must not be imported any more
+   * (D57): its accounts bring endpoints whose slugs could be taken by then.
+   */
+  #closeImport(): void {
+    // Only its presence counts.
+    this.#config.setSetting('import_done', Uint8Array.of(1));
+  }
+
+  #account(key: string): AccountRow | undefined {
+    return this.#config.accounts().find((account) => account.key === key);
+  }
+
+  #endpoint(key: string): EndpointRow | undefined {
+    return this.#config.endpoints().find((endpoint) => endpoint.key === key);
+  }
+
+  #resourceOf(slug: string): string {
+    return resourceUrl(this.#publicUrl, endpointPath(slug));
+  }
+
+  /** Call it inside a transaction. */
+  #readSnapshot(): Snapshot {
+    const accounts = this.#config.accounts();
+    const snapshot = buildSnapshot(accounts, this.#config.endpoints(), this.#publicUrl);
+    for (const row of accounts) {
+      const account = snapshot.mailAccounts.get(row.key);
+      if (account !== undefined) this.#sealed.set(account, row.sealedPassword);
+    }
+    return snapshot;
+  }
+
+  /** Runs one change. `write` must refuse (ok: false) before it writes: a refusal is no rollback. */
+  #change<T extends { ok: boolean }>(write: () => T): T {
+    const { result, next } = inTransaction(this.#db, () => {
+      const outcome = write();
+      return { result: outcome, next: outcome.ok ? this.#readSnapshot() : undefined };
+    });
+    if (next === undefined) return result;
+
+    const previous = this.#current;
+    this.#current = next;
+    for (const listener of this.#listeners) {
+      try {
+        listener({ previous, current: next });
+      } catch (err) {
+        // The change is already stored, so neither the listener nor the logger may fail it.
+        try {
+          this.#logError(err instanceof Error ? err : new Error('A listener threw a non-error.'));
+        } catch {
+          // Nowhere left to report it.
+        }
+      }
+    }
+    return result;
+  }
+}

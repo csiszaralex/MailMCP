@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { NAME_MAX_CHARS, NAME_PATTERN } from './names.js';
+import { DISPLAY_NAME_MAX_CHARS, NAME_MAX_CHARS, NAME_PATTERN } from './names.js';
 
 /** From the lowest to the highest. */
 export const ACCESS_LEVELS = ['read', 'draft', 'send'] as const;
@@ -7,8 +7,15 @@ export const ACCESS_LEVELS = ['read', 'draft', 'send'] as const;
 /** Longest account description (D52). */
 export const DESCRIPTION_MAX_CHARS = 200;
 
-const endpointSchema = z.strictObject({
-  host: z.string().min(1),
+/** No control character and no Unicode line or paragraph separator. */
+const ONE_LINE = /^[^\p{Cc}\u2028\u2029]*$/u;
+
+/** Where a mail server listens. */
+export const serverAddressSchema = z.strictObject({
+  host: z
+    .string()
+    .min(1)
+    .regex(/^[^\s\p{Cc}]*$/u, 'host must not contain spaces or control characters'),
   port: z.int().min(1).max(65535),
 });
 
@@ -24,7 +31,15 @@ export const mailboxOverridesSchema = z
   })
   .partial();
 
-const commonFields = {
+/** A display name goes into the server title and instructions, so it is one line (D54, D63). */
+export const displayNameSchema = z
+  .string()
+  .min(1)
+  .max(DISPLAY_NAME_MAX_CHARS)
+  .regex(ONE_LINE, 'name must be one line without control characters');
+
+/** The fields both provider types have. Registry checks an account from the admin with them too. */
+export const commonFields = {
   id: z
     .string()
     .regex(
@@ -32,7 +47,12 @@ const commonFields = {
       `id must be 1-${String(NAME_MAX_CHARS)} lowercase letters, digits or inner dashes`,
     ),
   address: z.email(),
-  username: z.string().min(1).optional(),
+  // It goes into the IMAP and SMTP login.
+  username: z
+    .string()
+    .min(1)
+    .regex(ONE_LINE, 'username must be one line without control characters')
+    .optional(),
   level: z.enum(ACCESS_LEVELS),
   signature: z.string().optional(),
   // D52: what the account is for, in the owner's words; the model reads it in every tool that takes
@@ -41,7 +61,7 @@ const commonFields = {
     .string()
     .min(1)
     .max(DESCRIPTION_MAX_CHARS)
-    .regex(/^[^\r\n]+$/, 'description must be one line')
+    .regex(ONE_LINE, 'description must be one line without control characters')
     .optional(),
   mailboxes: mailboxOverridesSchema.optional(),
 };
@@ -51,8 +71,8 @@ const gmailAccountSchema = z.strictObject({ ...commonFields, provider: z.literal
 const imapAccountSchema = z.strictObject({
   ...commonFields,
   provider: z.literal('imap'),
-  imap: endpointSchema,
-  smtp: endpointSchema,
+  imap: serverAddressSchema,
+  smtp: serverAddressSchema,
 });
 
 export const configFileSchema = z.strictObject({
