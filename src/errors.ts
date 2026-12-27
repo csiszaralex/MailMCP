@@ -14,6 +14,8 @@ export type MailErrorCode =
   /** The tool does not offer this format (raw is per message only). */
   | 'unsupported_format'
   | 'connection_failed'
+  /** Google ended the sign-in of the account: only the owner can sign in again (D84). */
+  | 'login_required'
   /** The account's access level is too low for this tool. */
   | 'not_permitted'
   /** The mail server lacks a capability the tool needs. */

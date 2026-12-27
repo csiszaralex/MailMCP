@@ -2,10 +2,12 @@ import { connect } from 'node:net';
 import { ImapFlow } from 'imapflow';
 import { createTransport } from 'nodemailer';
 import type { Clock } from '../auth/tokens.js';
-import type { Account } from '../config/types.js';
+import type { Account, Credential, CredentialLookup } from '../config/types.js';
+import { MailError } from '../errors.js';
 import { imapConnectionOptions, type ImapClient } from '../imap/client.js';
-import { isCredentialRejection } from '../imap/pool.js';
-import { smtpTransportOptions } from '../smtp/sender.js';
+import { isCredentialRejection } from '../imap/login-errors.js';
+import { isSmtpRefusal, smtpTransportOptions } from '../smtp/sender.js';
+import { replaceableToken } from './credentials.js';
 
 /** Budget of one test, IMAP and SMTP together (D67). */
 export const TEST_TIMEOUT_MS = 20_000;
@@ -19,16 +21,21 @@ interface TestFailure {
   server: 'imap' | 'smtp';
 }
 
-export type TestOutcome = { result: 'ok' } | TestFailure | { result: 'limited' };
+export type TestOutcome =
+  | { result: 'ok' }
+  | TestFailure
+  /** Google gave no access token (testSaved), so no mail server was tried. */
+  | { result: 'unreachable'; server: 'google' }
+  | { result: 'limited' };
 
 export interface ConnectionTesterDeps {
   /** Must give up and close its connection when the signal aborts; so must verifySmtp. */
   connectImap: (
     account: Account,
-    password: string,
+    credential: Credential,
     signal: AbortSignal,
   ) => Promise<Pick<ImapClient, 'logout'>>;
-  verifySmtp: (account: Account, password: string, signal: AbortSignal) => Promise<void>;
+  verifySmtp: (account: Account, credential: Credential, signal: AbortSignal) => Promise<void>;
   clock: Clock;
   timeoutMs?: number;
 }
@@ -45,7 +52,7 @@ export class ConnectionTester {
 
   constructor(private readonly deps: ConnectionTesterDeps) {}
 
-  async test(account: Account, password: string): Promise<TestOutcome> {
+  async test(account: Account, credential: Credential): Promise<TestOutcome> {
     // No await before the test is counted, so parallel tests cannot all slip under the limit.
     this.#dropExpired();
     const keys = {
@@ -58,17 +65,19 @@ export class ConnectionTester {
     this.#count(keys.imap, counted);
     this.#count(keys.smtp, counted);
 
-    const failure = await this.#logIn(account, password);
-    // Only a refused login stays counted, and only for the server that refused it.
-    const refusedKey = failure?.result === 'rejected' ? keys[failure.server] : undefined;
+    const failure = await this.#logIn(account, credential);
+    // Only a refused login stays counted, and only for the server that refused it. One with an old
+    // access token says nothing yet: testSaved repeats it with a new one, which does count.
+    const isFinal = replaceableToken(credential) === undefined;
+    const refusedKey = failure?.result === 'rejected' && isFinal ? keys[failure.server] : undefined;
     for (const key of [keys.imap, keys.smtp]) {
       if (key !== refusedKey) this.#counted.get(key)?.delete(counted);
     }
     return failure ?? { result: 'ok' };
   }
 
-  /** Never rejects. SMTP comes only after IMAP, so a wrong password is one refused login. */
-  async #logIn(account: Account, password: string): Promise<TestFailure | undefined> {
+  /** Never rejects. SMTP comes only after IMAP, so a wrong credential is one refused login. */
+  async #logIn(account: Account, credential: Credential): Promise<TestFailure | undefined> {
     const { connectImap, verifySmtp, timeoutMs = TEST_TIMEOUT_MS } = this.deps;
     const abort = new AbortController();
     let timer: NodeJS.Timeout | undefined;
@@ -104,7 +113,7 @@ export class ConnectionTester {
       const imapFailure = await attempt(
         'imap',
         async () => {
-          const client = await connectImap(account, password, abort.signal);
+          const client = await connectImap(account, credential, abort.signal);
           // Also reached by a connection that opens after the time is up. Not awaited: the login
           // has succeeded, and a slow logout must not use up the time of SMTP.
           void logOut(client);
@@ -114,7 +123,7 @@ export class ConnectionTester {
       if (imapFailure !== undefined) return imapFailure;
       return await attempt(
         'smtp',
-        () => verifySmtp(account, password, abort.signal),
+        () => verifySmtp(account, credential, abort.signal),
         isSmtpRefusal,
       );
     } finally {
@@ -148,11 +157,30 @@ function limitKey(host: string, username: string): string {
   return `${host.toLowerCase()}\n${username}`;
 }
 
-/** nodemailer reports every failed AUTH as EAUTH; a 4xx reply is the server's state, not the password. */
-function isSmtpRefusal(err: Error): boolean {
-  if (!('code' in err) || err.code !== 'EAUTH') return false;
-  const status = 'responseCode' in err ? err.responseCode : undefined;
-  return !(typeof status === 'number' && status >= 400 && status < 500);
+/**
+ * Tests an account with its stored credential. As at a real login, a refused access token from
+ * memory is replaced once (D87). TEST_TIMEOUT_MS is the budget of one test, so a Google account can
+ * take longer: a request to Google may come before the test, or between a first and a second one.
+ * 'login_required' says nothing about the servers: the owner has to sign in to Google again.
+ */
+export async function testSaved(
+  tester: Pick<ConnectionTester, 'test'>,
+  account: Account,
+  credentialFor: CredentialLookup,
+): Promise<TestOutcome | { result: 'login_required' }> {
+  try {
+    const credential = await credentialFor(account);
+    const outcome = await tester.test(account, credential);
+    const refused = replaceableToken(credential);
+    if (outcome.result !== 'rejected' || refused === undefined) return outcome;
+    return await tester.test(account, await credentialFor(account, refused));
+  } catch (err) {
+    // The tester never throws one, so it comes from the lookup.
+    if (!(err instanceof MailError)) throw err;
+    return err.code === 'login_required'
+      ? { result: 'login_required' }
+      : { result: 'unreachable', server: 'google' };
+  }
 }
 
 async function logOut(client: Pick<ImapClient, 'logout'>): Promise<void> {
@@ -170,11 +198,11 @@ async function logOut(client: Pick<ImapClient, 'logout'>): Promise<void> {
  */
 export async function connectImap(
   account: Account,
-  password: string,
+  credential: Credential,
   signal: AbortSignal,
 ): Promise<Pick<ImapClient, 'logout'>> {
   signal.throwIfAborted();
-  const client = new ImapFlow(imapConnectionOptions(account, password, false));
+  const client = new ImapFlow(imapConnectionOptions(account, credential, false));
   // Without a listener an 'error' after connect would crash the process.
   client.on('error', () => undefined);
   signal.addEventListener(
@@ -191,12 +219,12 @@ export async function connectImap(
 /** The production SMTP login. The protocol log stays off, as in connectImap. */
 export async function verifySmtp(
   account: Account,
-  password: string,
+  credential: Credential,
   signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted();
   const transport = createTransport({
-    ...smtpTransportOptions(account, password, false),
+    ...smtpTransportOptions(account, credential, false),
     // Without this, verify() succeeds without a login on a server that does not offer AUTH.
     forceAuth: true,
     // transport.close() does not close the connection of a running verify(), so the socket is

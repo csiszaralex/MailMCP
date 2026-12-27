@@ -173,7 +173,8 @@ export function whyNot(
     case 'ok':
       return undefined;
     case 'unreachable':
-      return t.why.unreachable(servers[outcome.server].host);
+      // Neither of the account's servers is to blame when Google gave no token.
+      return t.why.unreachable(outcome.server === 'google' ? null : servers[outcome.server].host);
     case 'rejected':
     case 'limited':
       return t.why[outcome.result];

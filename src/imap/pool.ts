@@ -2,6 +2,7 @@ import type { Account } from '../config/types.js';
 import { MailError } from '../errors.js';
 import { errorClass, stderrConnectionLogger, type ConnectionLogger } from '../log.js';
 import { IDLE_CLOSE_MS, type ImapClient, type ImapClientFactory } from './client.js';
+import { isCredentialRejection } from './login-errors.js';
 
 /**
  * After the server rejected a login, new connects with that connectionKey are refused for this long:
@@ -9,26 +10,10 @@ import { IDLE_CLOSE_MS, type ImapClient, type ImapClientFactory } from './client
  */
 export const AUTH_BACKOFF_MS = 5 * 60_000;
 
-/** RFC 5530 response codes that mark a refusal as temporary: the next call may log in. */
-const TRANSIENT_LOGIN_CODES = new Set(['UNAVAILABLE', 'INUSE', 'LIMIT', 'SERVERBUG']);
-
-/**
- * imapflow sets authenticationFailed for any tagged NO or BAD to LOGIN/AUTHENTICATE. A BAD is a
- * protocol error and a NO with a transient code is the server's state, not the password; every
- * other refusal (AUTHENTICATIONFAILED, or no code at all as GreenMail sends) counts as rejected
- * credentials, so a server without response codes still gets the back-off.
- */
-export function isCredentialRejection(err: Error): boolean {
-  if (!('authenticationFailed' in err) || err.authenticationFailed !== true) return false;
-  const { responseStatus, serverResponseCode } = errorClass(err);
-  if (responseStatus === 'BAD') return false;
-  return serverResponseCode === null || !TRANSIENT_LOGIN_CODES.has(serverResponseCode);
-}
-
 class PoolEntry {
   active = 0;
   broken = false;
-  /** The account changed or is gone: close after the last running operation, not after idleMs. */
+  /** Set by retire(): close after the last running operation, not after idleMs. */
   retired = false;
   /** The connect failed because the server rejected the credentials. */
   authFailed = false;
@@ -61,6 +46,8 @@ class PoolEntry {
       return client;
     } catch (err) {
       this.broken = true;
+      // Already says what to do, such as login_required (D84).
+      if (err instanceof MailError) throw err;
       this.authFailed = err instanceof Error && isCredentialRejection(err);
       const reason = err instanceof Error ? err.message : String(err);
       throw new MailError(
@@ -93,7 +80,9 @@ export class ImapPool {
       try {
         client = await entry.client;
       } catch (err) {
-        if (entry.authFailed) {
+        // retire() has cleared the back-off, and a login that was still running must not bring it
+        // back: it would hide login_required.
+        if (entry.authFailed && !entry.retired) {
           this.#loginBlockedUntil.set(account.connectionKey, Date.now() + AUTH_BACKOFF_MS);
         }
         throw err;
@@ -109,10 +98,11 @@ export class ImapPool {
   }
 
   /**
-   * For a connectionKey no current account has any more (D66): forgets its login back-off and logs
-   * out its connection, at once or after the last running operation. Until then the entry stays in
-   * the map, so requests still holding the old account share that connection. One that comes later
-   * opens a connection of its own, which closes after idleMs as usual.
+   * For a connectionKey no current account has any more (D66), or whose account has to sign in to
+   * Google again (D83, D84): forgets its login back-off and logs out its connection, at once or after
+   * the last running operation. Until then the entry stays in the map, so requests still holding the
+   * old account share that connection. One that comes later opens a connection of its own, which
+   * closes after idleMs as usual.
    */
   retire(connectionKey: string): void {
     this.#loginBlockedUntil.delete(connectionKey);
@@ -141,9 +131,13 @@ export class ImapPool {
       this.#loginBlockedUntil.delete(account.connectionKey);
       return;
     }
+    const hint =
+      account.auth === 'google'
+        ? 'Google refused a new access token too.'
+        : 'Check the app password.';
     throw new MailError(
       'connection_failed',
-      `The mail server rejected the login for account "${account.id}"; not retrying for ${String(Math.ceil(waitMs / 1000))} more seconds. Check the app password.`,
+      `The mail server rejected the login for account "${account.id}"; not retrying for ${String(Math.ceil(waitMs / 1000))} more seconds. ${hint}`,
     );
   }
 

@@ -3,6 +3,7 @@ import {
   BUILT_IN_ENDPOINT_KEY,
   buildSnapshot,
   goneConnectionKeys,
+  signedOutConnectionKeys,
 } from '../../src/config/snapshot.js';
 import type { Account } from '../../src/config/types.js';
 import { connectionKeyOf } from '../../src/store/secret-box.js';
@@ -32,6 +33,36 @@ describe('goneConnectionKeys', () => {
       connectionKeyOf(sealed(3)),
     ]);
     expect(goneConnectionKeys(current, current)).toEqual([]);
+  });
+});
+
+describe('signedOutConnectionKeys', () => {
+  it('names the connections that need a sign-in since the change', () => {
+    const sealed = (first: number): Uint8Array => Uint8Array.from({ length: 40 }, () => first);
+    const row = (key: string, first: number, signInNeeded: boolean) =>
+      accountRow(key, { sealedSecret: sealed(first), signInNeeded });
+    const previous = buildSnapshot(
+      [
+        row('fine', 1, false),
+        row('marked', 2, false),
+        row('before', 3, true),
+        row('back', 4, true),
+      ],
+      [],
+      PUBLIC_URL,
+    );
+    const current = buildSnapshot(
+      [
+        row('fine', 1, false),
+        row('marked', 2, true),
+        row('before', 3, true),
+        row('back', 5, false),
+      ],
+      [],
+      PUBLIC_URL,
+    );
+    expect(signedOutConnectionKeys(previous, current)).toEqual([connectionKeyOf(sealed(2))]);
+    expect(signedOutConnectionKeys(current, current)).toEqual([]);
   });
 });
 

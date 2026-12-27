@@ -9,8 +9,9 @@ import { LoginLimiter } from './auth/limiter.js';
 import { TokenService } from './auth/tokens.js';
 import { Registry } from './config/registry.js';
 import { loadRuntime, type RuntimeConfig } from './config/runtime.js';
-import { goneConnectionKeys } from './config/snapshot.js';
-import type { PasswordLookup } from './config/types.js';
+import { goneConnectionKeys, signedOutConnectionKeys } from './config/snapshot.js';
+import { GoogleOAuth } from './google/oauth.js';
+import { GoogleTokens } from './google/tokens.js';
 import { createApp } from './http/app.js';
 import { tlsConnector } from './imap/client.js';
 import { ImapPool } from './imap/pool.js';
@@ -20,12 +21,14 @@ import {
   stderrAuthLogger,
   stderrBackupLogger,
   stderrChangeErrorLogger,
+  stderrGoogleLogger,
   stderrHttpErrorLogger,
   stderrLogger,
   stderrStartupLogger,
 } from './log.js';
 import { mailAccess } from './mail/access.js';
 import { connectImap, ConnectionTester, verifySmtp } from './mail/connection-test.js';
+import { credentialLookup } from './mail/credentials.js';
 import { tlsSmtpSender } from './smtp/sender.js';
 import { BackupSchedule, writeBackup } from './store/backup.js';
 import { SecretBox } from './store/secret-box.js';
@@ -71,7 +74,7 @@ try {
   cannotStart(err instanceof Error ? err : new Error('unknown error'));
 }
 
-const { host, port, admin, debug, passwordHash, totpSecret, behindProxy } = runtime;
+const { host, port, admin, debug, passwordHash, totpSecret, behindProxy, google } = runtime;
 const { db } = started;
 const accountCount = registry.current().accounts.length;
 if (started.imported > 0) {
@@ -82,9 +85,16 @@ if (accountCount === 0) stderrStartupLogger({ event: 'no_accounts' });
 
 const store = new Store(db);
 const current = () => registry.current();
-const passwordFor: PasswordLookup = (account) => registry.secretFor(account).value;
-const pool = new ImapPool(tlsConnector(passwordFor, debug));
-const depsFor = mailAccess(pool, tlsSmtpSender(passwordFor, debug), stderrLogger);
+const googleTokens = new GoogleTokens({
+  oauth: google === undefined ? undefined : new GoogleOAuth(google, fetch, Date.now),
+  registry,
+  adminUrl: admin?.url,
+  clock: Date.now,
+  log: stderrGoogleLogger,
+});
+const credentialFor = credentialLookup(registry, googleTokens);
+const pool = new ImapPool(tlsConnector(credentialFor, debug));
+const depsFor = mailAccess(pool, tlsSmtpSender(credentialFor, debug), stderrLogger);
 
 /** The same password and TOTP secret on both surfaces, each with its own limiter (D69). */
 const credentialsFor = (surface: LoginSurface): CredentialChecker =>
@@ -132,6 +142,7 @@ if (admin !== undefined) {
       registry,
       tokens,
       tester: new ConnectionTester({ connectImap, verifySmtp, clock: Date.now }),
+      credentialFor,
       behindProxy,
       remoteAddress,
       log: stderrAdminLogger,
@@ -143,7 +154,11 @@ if (admin !== undefined) {
 }
 
 registry.onChange((change) => {
-  for (const key of goneConnectionKeys(change.previous, change.current)) pool.retire(key);
+  for (const key of goneConnectionKeys(change.previous, change.current)) {
+    pool.retire(key);
+    googleTokens.forget(key);
+  }
+  for (const key of signedOutConnectionKeys(change.previous, change.current)) pool.retire(key);
   snapshotChanged();
 });
 

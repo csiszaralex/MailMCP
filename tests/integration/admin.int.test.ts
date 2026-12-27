@@ -57,7 +57,9 @@ beforeEach(async () => {
       return late.depsFor(snapshot);
     },
   );
-  const connect = plainConnector((account) => main.registry.secretFor(account).value);
+  const connect = plainConnector((account) =>
+    Promise.resolve({ password: main.registry.secretFor(account).value }),
+  );
   pool = new ImapPool(async (account) => {
     const connection = await connect(account);
     connections.push(connection);
@@ -144,8 +146,8 @@ describe('admin changes against a mail server', () => {
     const account = admin.main.registry.current().mailAccounts.get(KEY);
     if (account === undefined) throw new Error('no such account');
 
-    expect(await tester.test(account, GREENMAIL_PASSWORD)).toEqual({ result: 'ok' });
-    expect(await tester.test(account, WRONG_PASSWORD)).toEqual({
+    expect(await tester.test(account, { password: GREENMAIL_PASSWORD })).toEqual({ result: 'ok' });
+    expect(await tester.test(account, { password: WRONG_PASSWORD })).toEqual({
       result: 'rejected',
       server: 'imap',
     });

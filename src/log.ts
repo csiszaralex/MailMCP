@@ -1,4 +1,5 @@
 import type { AdminLogger, AdminLogRecord } from './admin/log.js';
+import type { GoogleErrorReason } from './google/oauth.js';
 
 /**
  * Sanitized description of an unexpected error: its class and codes, never its message text
@@ -115,6 +116,16 @@ export interface BackupRecord {
 
 export type BackupLogger = (record: BackupRecord) => void;
 
+/** Google gave no access token for an account (D90). Never a token or an address. */
+export interface GoogleRecord {
+  event: 'google_token_failed';
+  /** Account.key, as in LogRecord. */
+  account: string;
+  reason: GoogleErrorReason;
+}
+
+export type GoogleLogger = (record: GoogleRecord) => void;
+
 /** One JSON line per record. Never put mail content, passwords or tokens in a record. */
 function writeLine(
   record:
@@ -125,6 +136,7 @@ function writeLine(
     | StartupRecord
     | ChangeErrorRecord
     | BackupRecord
+    | GoogleRecord
     | AdminLogRecord,
 ): void {
   process.stderr.write(`${JSON.stringify({ time: new Date().toISOString(), ...record })}\n`);
@@ -137,4 +149,5 @@ export const stderrHttpErrorLogger: HttpErrorLogger = writeLine;
 export const stderrStartupLogger: StartupLogger = writeLine;
 export const stderrChangeErrorLogger: ChangeErrorLogger = writeLine;
 export const stderrBackupLogger: BackupLogger = writeLine;
+export const stderrGoogleLogger: GoogleLogger = writeLine;
 export const stderrAdminLogger: AdminLogger = writeLine;
