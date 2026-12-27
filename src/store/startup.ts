@@ -1,0 +1,214 @@
+import { existsSync } from 'node:fs';
+import { open, readFile, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { backup, type DatabaseSync } from 'node:sqlite';
+import { loadConfig } from '../config/load.js';
+import { newKey } from '../config/names.js';
+import type { Config } from '../config/types.js';
+import { ConfigStore, type AccountRow, type EndpointRow } from './config-store.js';
+import { createSchema, migrateFrom1, openFile, openRaw, schemaVersion } from './schema.js';
+import type { SecretBox } from './secret-box.js';
+import { storePath } from './store.js';
+
+type Env = Parameters<typeof loadConfig>[1];
+
+/** The version 1 database, kept next to the live one so that the old server can run again. */
+export const V1_COPY_NAME = 'mailmcp-v1.sqlite';
+
+/** SQLITE_BUSY, the low byte of SQLite's extended result codes. */
+const SQLITE_BUSY = 5;
+
+/** The files SQLite may keep next to a database. */
+const SIDE_FILES = ['-wal', '-shm', '-journal'];
+
+export interface StartupResult {
+  db: DatabaseSync;
+  /** How many accounts this start took over from accounts.yaml. */
+  imported: number;
+  /** An earlier start did the import and something is still at the file's path. */
+  leftoverFile: boolean;
+}
+
+/** The rows the import writes: one endpoint per account, at the URL the account had before (D57). */
+export function importRows(
+  config: Config,
+  box: SecretBox,
+): { accounts: AccountRow[]; endpoints: EndpointRow[] } {
+  return {
+    accounts: config.accounts.map((account) => ({
+      key: account.key,
+      id: account.id,
+      name: account.name,
+      address: account.address,
+      username: account.username,
+      provider: account.provider,
+      limit: account.level,
+      askBeforeSend: account.askBeforeSend,
+      signature: account.signature,
+      description: account.description,
+      imap: account.imap,
+      smtp: account.smtp,
+      mailboxes: account.mailboxes,
+      sealedPassword: box.sealPassword(config.passwordFor(account), account),
+      test: null,
+    })),
+    endpoints: config.accounts.map((account) => ({
+      key: newKey(),
+      slug: account.id,
+      name: account.name,
+      access: new Map([[account.key, account.level]]),
+    })),
+  };
+}
+
+function assertKey(store: ConfigStore, box: SecretBox): void {
+  const check = store.setting('key_check');
+  if (check === undefined) throw new Error('The database has no key check value.');
+  if (!box.opensCheck(check)) {
+    throw new Error(
+      'MAILMCP_DATA_KEY does not match this database. Use the key it was created with.',
+    );
+  }
+}
+
+/**
+ * Undefined only if there is no file. Any other failure stops the start: going on without accounts
+ * would hide a wrong mount or missing rights.
+ */
+async function readConfig(path: string, env: Env): Promise<Config | undefined> {
+  let yaml;
+  try {
+    yaml = await readFile(path, 'utf8');
+  } catch (err) {
+    const code = err instanceof Error && 'code' in err ? String(err.code) : 'unknown error';
+    if (code === 'ENOENT') return undefined;
+    throw new Error(`Cannot read ${path} (${code}).`, { cause: err });
+  }
+  return loadConfig(yaml, env);
+}
+
+async function removeFiles(paths: readonly string[]): Promise<void> {
+  for (const path of paths) await rm(path, { force: true });
+}
+
+const sideFilesOf = (path: string): string[] => SIDE_FILES.map((suffix) => path + suffix);
+
+/** Waits until the content of a file, or the names in a directory, are on the disk. */
+async function sync(path: string, flags: string): Promise<void> {
+  const handle = await open(path, flags);
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Copies the database, WAL included, to V1_COPY_NAME. Call it with the write lock held by another
+ * connection. An older copy there comes from a start that failed later, or from before a rollback,
+ * so it is replaced. The copy gets its name only when it is complete.
+ */
+async function setAside(dataDir: string): Promise<void> {
+  const copy = join(dataDir, V1_COPY_NAME);
+  const temporary = `${copy}.tmp`;
+  const temporaryFiles = [temporary, ...sideFilesOf(temporary)];
+  try {
+    // An interrupted start may have left these, and backup() fails on a damaged file.
+    await removeFiles(temporaryFiles);
+    const source = openFile(storePath(dataDir));
+    try {
+      await backup(source, temporary);
+    } finally {
+      source.close();
+    }
+    // Both syncs come before the migration is committed, so a power loss cannot leave a version 2
+    // database without the copy. Windows needs write access to sync a file.
+    await sync(temporary, 'r+');
+    // SQLite would replay the WAL of an older copy into the new one.
+    await removeFiles(sideFilesOf(copy));
+    await rename(temporary, copy);
+    // Windows cannot sync a directory.
+    if (process.platform !== 'win32') await sync(dataDir, 'r');
+  } catch (err) {
+    // A partial copy would keep its space on a full disk. The first error is the one to report.
+    await Promise.allSettled(temporaryFiles.map((path) => rm(path, { force: true })));
+    const reason = err instanceof Error ? err.message : 'unknown error';
+    throw new Error(`Cannot set the old database aside as ${copy}: ${reason}`, { cause: err });
+  }
+}
+
+/** BEGIN IMMEDIATE: waits for another writer up to the connection's busy timeout. */
+function takeWriteLock(db: DatabaseSync): void {
+  try {
+    db.exec('BEGIN IMMEDIATE');
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      'errcode' in err &&
+      typeof err.errcode === 'number' &&
+      (err.errcode & 0xff) === SQLITE_BUSY
+    ) {
+      throw new Error(
+        'Another process is writing the database. Stop it, or wait for it, then start again.',
+        { cause: err },
+      );
+    }
+    throw err;
+  }
+}
+
+/**
+ * Opens the server's database, brings it to version 2 and takes the accounts over from
+ * accounts.yaml once (D57). If it throws, the database is closed and has the content it had before.
+ */
+export async function openDatabase(options: {
+  dataDir: string;
+  box: SecretBox;
+  accountsFile: string;
+  env: Env;
+}): Promise<StartupResult> {
+  const { dataDir, box, accountsFile, env } = options;
+  const db = openRaw(storePath(dataDir));
+  try {
+    const version = schemaVersion(db);
+    if (version === 2) {
+      const store = new ConfigStore(db);
+      assertKey(store, box);
+      if (store.setting('import_done') !== undefined) {
+        return { db, imported: 0, leftoverFile: existsSync(accountsFile) };
+      }
+    }
+
+    // Everything that can be wrong in the file or the environment fails here, before any write.
+    const config = await readConfig(accountsFile, env);
+
+    // Not inTransaction, which is synchronous: the lock has to last while the copy is made. It comes
+    // before the copy because another start may have migrated the database since the version was
+    // read, and copying then would replace the good copy with a version 2 database.
+    takeWriteLock(db);
+    const importedMeanwhile = (): boolean =>
+      version === 2 && new ConfigStore(db).setting('import_done') !== undefined;
+    if (schemaVersion(db) !== version || importedMeanwhile()) {
+      throw new Error('Another process changed the database. Start again.');
+    }
+    if (version === 1) await setAside(dataDir);
+
+    if (version === 0) createSchema(db);
+    if (version === 1) migrateFrom1(db);
+    const store = new ConfigStore(db); // its statements need the tables of version 2
+    if (version !== 2) store.setSetting('key_check', box.sealCheck());
+    if (config !== undefined) {
+      const { accounts, endpoints } = importRows(config, box);
+      for (const row of accounts) store.insertAccount(row);
+      for (const row of endpoints) store.insertEndpoint(row);
+      // Only its presence counts.
+      store.setSetting('import_done', Uint8Array.of(1));
+    }
+    db.exec('COMMIT');
+    return { db, imported: config?.accounts.length ?? 0, leftoverFile: false };
+  } catch (err) {
+    // Closing rolls back a transaction that is still open.
+    db.close();
+    throw err;
+  }
+}
