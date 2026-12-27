@@ -155,6 +155,7 @@ export function inputOf(
       smtp: { host: values.smtpHost, port: portOf(values.smtpPort) },
       limit: limit === '' ? 'read' : limit,
       askBeforeSend: values.ask,
+      filter: 'keep',
     },
     errors: limit === '' ? { limit: 'invalid' } : {},
   };

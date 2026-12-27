@@ -3,13 +3,16 @@ import type { DatabaseSync } from 'node:sqlite';
 import * as z from 'zod';
 import { endpointPath, resourceUrl } from '../auth/resources.js';
 import type { Clock } from '../auth/tokens.js';
+import { filterRuleSchema, isEmptyRule, type FilterRule } from '../filter/rule.js';
 import {
   ConfigStore,
   type AccountRow,
   type EndpointRow,
+  type StoredFilter,
   type TestRecord,
 } from '../store/config-store.js';
 import { GrantStore, type GrantRow } from '../store/grant-store.js';
+import { OwnDrafts } from '../store/own-drafts.js';
 import { inTransaction } from '../store/schema.js';
 import { connectionKeyOf, type SecretBox } from '../store/secret-box.js';
 import { GMAIL_IMAP, GMAIL_SMTP } from './load.js';
@@ -26,13 +29,16 @@ import type { AccessLevel, Account, AuthMethod, Provider, Secret, ServerAddress 
 export type FieldError = 'invalid' | 'taken' | 'locked' | 'required' | 'password_again' | 'stale';
 
 /**
- * `changed` and `errors` name form fields: those of AccountFields plus 'password' (either kind of
- * Secret), or 'slug', 'name' and 'access'. An account or endpoint that is not there (any more), and
- * the built-in /mcp where a stored endpoint is needed, is 'invalid' under the name of the parameter
- * that carried its key: 'key', 'endpointKey' or 'accountKey'.
+ * `changed` and `errors` name form fields: those of AccountFields plus 'filter' and 'password' (either
+ * kind of Secret), or 'slug', 'name', 'access' and 'filter'. An account or endpoint that is not there
+ * (any more), and the built-in /mcp where a stored endpoint is needed, is 'invalid' under the name of
+ * the parameter that carried its key: 'key', 'endpointKey' or 'accountKey'.
  */
 export type Result<T> =
   { ok: true; value: T; changed: string[] } | { ok: false; errors: Record<string, FieldError> };
+
+/** 'keep': what is stored stays, readable or not; null: no filter, as a rule without a condition. */
+export type FilterInput = FilterRule | null | 'keep';
 
 export interface AccountInput {
   id: string;
@@ -48,6 +54,7 @@ export interface AccountInput {
   signature: string | undefined;
   limit: AccessLevel;
   askBeforeSend: boolean;
+  filter: FilterInput;
 }
 
 export interface EndpointInput {
@@ -55,10 +62,12 @@ export interface EndpointInput {
   name: string;
   /** By account key; an account that is gone is left out on save. */
   access: ReadonlyMap<string, AccessLevel>;
+  /** By account key, whether it has a level or not; a missing key is 'keep'. */
+  filters: ReadonlyMap<string, FilterInput>;
 }
 
-/** An account's settings under the names the form, `errors` and `changed` use. */
-type AccountFields = Omit<AccountInput, 'imap' | 'smtp'> & {
+/** An account's settings under the names the form, `errors` and `changed` use; not its filter. */
+type AccountFields = Omit<AccountInput, 'imap' | 'smtp' | 'filter'> & {
   imapHost: string;
   imapPort: number;
   smtpHost: string;
@@ -129,11 +138,12 @@ export function normalizeAccount(input: AccountInput): AccountInput {
     signature: optional(input.signature)?.replaceAll('\r\n', '\n'),
     limit: input.limit,
     askBeforeSend: input.askBeforeSend,
+    filter: input.filter,
   };
 }
 
 /** Names every field, so a stored row's key and secret cannot come along. */
-function fieldsOf(account: AccountInput): AccountFields {
+function fieldsOf(account: Omit<AccountInput, 'filter'>): AccountFields {
   return {
     id: account.id,
     name: account.name,
@@ -159,31 +169,57 @@ function revisionOf(values: readonly (string | number | boolean | null)[]): stri
 
 /**
  * Names the version of an account a form was built from, so a save cannot undo a change made since.
- * It hashes what saveAccount overwrites: the values of AccountFields and the connectionKey, which is
- * new with every new secret and so covers `auth` too. No secret, sealed or not, goes in, so a page
- * may carry it. The test result and signInNeeded are left out: a test that finishes meanwhile, or a
- * token Google refuses meanwhile, must not refuse the save.
+ * It hashes what saveAccount overwrites: the values of AccountFields, the stored text of the filter,
+ * and the connectionKey, which is new with every new secret and so covers `auth` too. No secret,
+ * sealed or not, goes in, so a page may carry it. The test result and signInNeeded are left out: a
+ * test that finishes meanwhile, or a token Google refuses meanwhile, must not refuse the save.
  */
 export function accountRevision(row: AccountRow): string {
   return revisionOf([
     ...Object.values(fieldsOf(row)).map((value) => value ?? null),
     connectionKeyOf(row.sealedSecret),
+    row.filter?.json ?? null,
   ]);
 }
 
-/** The same for an endpoint: its slug, its name and its own levels in any order. Nothing is secret. */
-export function endpointRevision(endpoint: Pick<Endpoint, 'slug' | 'name' | 'own'>): string {
+/**
+ * The same for an endpoint: its slug, its name, its own levels and the stored text of its own filters,
+ * these two in any order. Nothing is secret.
+ */
+export function endpointRevision(
+  endpoint: Pick<Endpoint, 'slug' | 'name' | 'own' | 'ownFilters'>,
+): string {
   // One entry per account key, so the entries never compare equal.
-  const own = [...endpoint.own].sort(([a], [b]) => (a < b ? -1 : 1));
-  return revisionOf([endpoint.slug, endpoint.name, ...own.flat()]);
+  const sorted = <T>(entries: ReadonlyMap<string, T>): [string, T][] =>
+    [...entries].sort(([a], [b]) => (a < b ? -1 : 1));
+  return revisionOf([
+    endpoint.slug,
+    endpoint.name,
+    // Without it an unreadable filter text could pass for a level.
+    endpoint.own.size,
+    ...sorted(endpoint.own).flat(),
+    ...sorted(endpoint.ownFilters).flatMap(([key, { json }]) => [key, json]),
+  ]);
 }
 
 /** The names of the fields that differ; for a new account, of those that have a value. */
-function changedFields(old: AccountInput | undefined, next: AccountInput): string[] {
+function changedFields(old: AccountRow | undefined, next: AccountInput): string[] {
   const before = new Map(old === undefined ? [] : Object.entries(fieldsOf(old)));
   return Object.entries(fieldsOf(next))
     .filter(([name, value]) => before.get(name) !== value)
     .map(([name]) => name);
+}
+
+/** Whether it could be read back. A rule that could not would lock the account (D110). */
+const isValidFilter = (input: FilterInput): boolean =>
+  input === null || input === 'keep' || filterRuleSchema.safeParse(input).success;
+
+/** What is stored after a save; `old` itself if it stays. */
+function filterAfter(input: FilterInput, old: StoredFilter | null): StoredFilter | null {
+  if (input === 'keep') return old;
+  if (input === null || isEmptyRule(input)) return null;
+  const json = JSON.stringify(input);
+  return json === old?.json ? old : { json, rule: input };
 }
 
 /** Whether the row still has the connection and the secret `account` was built with (D66). */
@@ -211,6 +247,7 @@ export class Registry {
   readonly #logError: (err: Error) => void;
   readonly #config: ConfigStore;
   readonly #grants: GrantStore;
+  readonly #drafts: OwnDrafts;
   /**
    * The sealed secret each mail account object was built with. It is weak, so an old version goes
    * away with the last request that holds it.
@@ -233,6 +270,7 @@ export class Registry {
     this.#logError = deps.logError;
     this.#config = new ConfigStore(deps.db);
     this.#grants = new GrantStore(deps.db);
+    this.#drafts = new OwnDrafts(deps.db, deps.clock);
     this.#current = inTransaction(this.#db, () => this.#readSnapshot());
   }
 
@@ -327,6 +365,8 @@ export class Registry {
           : this.#box.sealSecret(fresh.value, { ...next, key: rowKey, auth: fresh.auth });
       // Only narrows the types: the review refuses a new account without a secret.
       if (auth === undefined || sealedSecret === undefined) return fail({ password: 'required' });
+      const oldFilter = old?.filter ?? null;
+      const filter = filterAfter(next.filter, oldFilter);
       const row: AccountRow = {
         ...next,
         key: rowKey,
@@ -335,6 +375,7 @@ export class Registry {
         signInNeeded: fresh === undefined && old?.signInNeeded === true,
         // Not on the form (D58).
         mailboxes: old?.mailboxes ?? {},
+        filter,
         test: fresh === undefined ? (old?.test ?? null) : test,
       };
       if (old === undefined) {
@@ -342,8 +383,10 @@ export class Registry {
         this.#closeImport();
       } else {
         this.#config.updateAccount(row);
+        if (filter !== oldFilter) this.#config.setAccountFilter(rowKey, filter?.json ?? null);
       }
       const changed = changedFields(old, next);
+      if (filter !== oldFilter) changed.push('filter');
       if (fresh !== undefined) changed.push('password');
       return { ok: true, value: rowKey, changed };
     });
@@ -392,7 +435,7 @@ export class Registry {
       if (
         old !== undefined &&
         basedOn !== undefined &&
-        endpointRevision({ ...old, own: old.access }) !== basedOn
+        endpointRevision({ ...old, own: old.access, ownFilters: old.filters }) !== basedOn
       ) {
         return fail({ key: 'stale' });
       }
@@ -409,6 +452,7 @@ export class Registry {
       } else if (endpoints.some((endpoint) => endpoint !== old && endpoint.slug === slug)) {
         errors.slug = 'taken';
       }
+      if (![...input.filters.values()].every(isValidFilter)) errors.filter = 'invalid';
       if (Object.keys(errors).length > 0) return fail(errors);
 
       if (moved) {
@@ -418,28 +462,40 @@ export class Registry {
         this.#grants.revokeByResource(this.#resourceOf(slug), now);
       }
       const accountKeys = new Set(this.#config.accounts().map((account) => account.key));
-      const row: EndpointRow = {
+      const newFilters = new Map<string, string | null>();
+      for (const [accountKey, filterInput] of input.filters) {
+        if (!accountKeys.has(accountKey)) continue;
+        const oldFilter = old?.filters.get(accountKey) ?? null;
+        const filter = filterAfter(filterInput, oldFilter);
+        if (filter === oldFilter) continue;
+        newFilters.set(accountKey, filter?.json ?? null);
+      }
+      const row = {
         key: old?.key ?? newKey(),
         slug,
         name,
         access: new Map([...input.access].filter(([accountKey]) => accountKeys.has(accountKey))),
       };
       if (old === undefined) {
-        this.#config.insertEndpoint(row);
+        this.#config.insertEndpoint({ ...row, filters: new Map() });
         this.#closeImport();
       } else {
         this.#config.updateEndpoint(row);
+      }
+      for (const [accountKey, json] of newFilters) {
+        this.#config.setEndpointFilter(row.key, accountKey, json);
       }
 
       const changed: string[] = [];
       if (moved) changed.push('slug');
       if (old?.name !== name) changed.push('name');
       if (!sameAccess(old?.access ?? new Map(), row.access)) changed.push('access');
+      if (newFilters.size > 0) changed.push('filter');
       return { ok: true, value: row.key, changed };
     });
   }
 
-  /** The endpoint's own level for one account; null takes the access away. */
+  /** The endpoint's own level for one account; null takes the access away, its filter stays (D95). */
   setAccess(endpointKey: string, accountKey: string, level: AccessLevel | null): Result<string> {
     return this.#change((): Result<string> => {
       const endpoint = this.#endpoint(endpointKey);
@@ -451,12 +507,16 @@ export class Registry {
     });
   }
 
-  /** Also revokes every grant of its URL (D61). False if there is no such stored endpoint. */
+  /**
+   * Also revokes every grant of its URL (D61) and forgets which drafts it wrote. False if there is no
+   * such stored endpoint.
+   */
   deleteEndpoint(key: string): boolean {
     return this.#change(() => {
       const endpoint = this.#endpoint(key);
       if (endpoint === undefined) return { ok: false };
       this.#config.deleteEndpoint(key);
+      this.#drafts.removeEndpoint(key);
       this.#grants.revokeByResource(this.#resourceOf(endpoint.slug), this.#clock());
       return { ok: true };
     }).ok;
@@ -490,6 +550,7 @@ export class Registry {
         username: next.username === next.address ? undefined : next.username,
       }).error,
     );
+    if (!isValidFilter(next.filter)) errors.filter = 'invalid';
     const others = accounts.filter((account) => account !== old);
     if (others.some((other) => other.id === next.id)) errors.id = 'taken';
     if (others.some((other) => foldName(other.name) === foldName(next.name))) {

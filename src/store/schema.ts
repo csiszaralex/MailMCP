@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { int } from './rows.js';
 
 /** The newest schema this code can read and write. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** The CLI opens the same file while the server runs, so a writer waits for the lock. */
 const BUSY_TIMEOUT_MS = 5000;
@@ -90,8 +90,30 @@ ALTER TABLE accounts ADD COLUMN sign_in_needed INTEGER NOT NULL DEFAULT 0
   CHECK (sign_in_needed IN (0, 1));
 `;
 
+/**
+ * The mail filters (D91) and who wrote a draft (D100). A filter has its own table and not a column
+ * of endpoint_access, because it outlives the level (D95). own_drafts names an endpoint without a
+ * reference: the built-in /mcp is not in endpoints.
+ */
+const VERSION_3_TO_4 = `
+ALTER TABLE accounts ADD COLUMN filter TEXT;
+CREATE TABLE endpoint_filters (
+  endpoint_key TEXT NOT NULL REFERENCES endpoints (key) ON DELETE CASCADE,
+  account_key TEXT NOT NULL REFERENCES accounts (key) ON DELETE CASCADE,
+  rule TEXT NOT NULL,
+  PRIMARY KEY (endpoint_key, account_key)
+);
+CREATE TABLE own_drafts (
+  account_key TEXT NOT NULL REFERENCES accounts (key) ON DELETE CASCADE,
+  draft TEXT NOT NULL,
+  endpoint_key TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (account_key, draft)
+);
+`;
+
 /** The step at index n raises version n to n + 1; an empty database is version 0. */
-const STEPS = [VERSION_1, VERSION_1_TO_2, VERSION_2_TO_3];
+const STEPS = [VERSION_1, VERSION_1_TO_2, VERSION_2_TO_3, VERSION_3_TO_4];
 
 /** Runs a step of opening `path` and names the file if it fails. */
 function opening<T>(path: string, step: () => T): T {

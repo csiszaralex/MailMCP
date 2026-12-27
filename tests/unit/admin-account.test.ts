@@ -10,9 +10,10 @@ import {
 } from '../../src/config/registry.js';
 import { GoogleError, type GoogleOAuth } from '../../src/google/oauth.js';
 import type { TestOutcome } from '../../src/mail/connection-test.js';
-import type { AccountRow } from '../../src/store/config-store.js';
+import { ConfigStore, type AccountRow } from '../../src/store/config-store.js';
 import { createAdminTest, formOf, unescape, type AdminTest } from './admin-fixture.js';
 import { CLAUDE_CODE_ID, PUBLIC_URL } from './auth-fixture.js';
+import { BROKEN_JSON, storedFilter } from './config-row-fixture.js';
 
 /** What the two accounts of the fixture have. */
 const SAVED = 'invented password';
@@ -410,6 +411,7 @@ describe('passwords', () => {
       signature: undefined,
       limit: 'read',
       askBeforeSend: true,
+      filter: 'keep',
     };
     const of = (change: Partial<AccountInput>): string =>
       connectionOf(normalizeAccount({ ...input, ...change }));
@@ -701,7 +703,7 @@ describe('the test button', () => {
       const row = account('a');
       if (row === undefined) throw new Error('no such account');
       const secret = { auth: 'google', value: REFRESH_TOKEN } as const;
-      const input = { ...row, provider: 'gmail' } as const;
+      const input = { ...row, provider: 'gmail', filter: 'keep' } as const;
       expect(test.main.registry.saveAccount('a', input, secret, null, undefined).ok).toBe(true);
     });
 
@@ -813,6 +815,19 @@ describe('the account page', () => {
     expect(test.records).toEqual([]);
   });
 
+  it('keeps the stored filter, whatever else is saved, and is stale if it changed', async () => {
+    new ConfigStore(test.main.db).setAccountFilter('a', BROKEN_JSON);
+    const form = await open('/accounts/a');
+    // The registry reads it on its next change, which makes the open form an old one.
+    test.main.registry.setLimit('a', 'send');
+    test.main.registry.setLimit('a', 'read');
+    await refused('/accounts/a', form);
+    await saved('/accounts/a', { ...(await open('/accounts/a')), name: 'Új név' });
+    expect(account('a')).toMatchObject({ name: 'Új név', filter: storedFilter(BROKEN_JSON) });
+    await post('/accounts/a/test', {});
+    expect(account('a')?.filter).toEqual(storedFilter(BROKEN_JSON));
+  });
+
   it('shows the user name of an imported Gmail account and keeps it', async () => {
     test.main.registry.saveAccount(
       'a',
@@ -828,6 +843,7 @@ describe('the account page', () => {
         signature: undefined,
         limit: 'read',
         askBeforeSend: true,
+        filter: 'keep',
       },
       { auth: 'password', value: SAVED },
       null,

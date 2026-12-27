@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { texts } from '../../src/admin/texts/index.js';
 import { endpointRevision } from '../../src/config/registry.js';
 import type { Endpoint } from '../../src/config/snapshot.js';
+import { ConfigStore } from '../../src/store/config-store.js';
+import { BROKEN_JSON, ruleFrom, storedFilter, storedRule } from './config-row-fixture.js';
 import { createAdminTest, type AdminTest } from './admin-fixture.js';
 import { accessTokenFor, CLAUDE_CODE_ID, CLIENT_IP, PUBLIC_URL } from './auth-fixture.js';
 
@@ -116,6 +118,7 @@ const addAccount = (id: string): string => {
       signature: undefined,
       limit: 'send',
       askBeforeSend: true,
+      filter: 'keep',
     },
     { auth: 'password', value: 'invented password' },
     null,
@@ -221,7 +224,9 @@ describe('editing an endpoint', () => {
     const page = await get('/endpoints/key-a');
 
     expect(formOf(page)).toEqual({
-      revision: endpointRevision(endpoint('key-a') ?? { slug: '', name: '', own: new Map() }),
+      revision: endpointRevision(
+        endpoint('key-a') ?? { slug: '', name: '', own: new Map(), ownFilters: new Map() },
+      ),
       name: 'a',
       slug: 'a',
       'access-a': 'send',
@@ -238,6 +243,32 @@ describe('editing an endpoint', () => {
     expect(page).toContain(t.delEndpointNoOut);
     expect(page).not.toContain(t.appliesTo(['Claude Code']));
     expect(page).not.toContain('style=');
+  });
+
+  it('keeps the stored filters, whatever else is saved, and is stale if one changed', async () => {
+    const filters = new Map([
+      ['a', storedRule(ruleFrom('x'))],
+      ['b', storedFilter(BROKEN_JSON)],
+    ]);
+    const old = await open('/endpoints/key-a');
+    const store = new ConfigStore(test.main.db);
+    for (const [key, { json }] of filters) store.setEndpointFilter('key-a', key, json);
+    // The registry reads them on its next change.
+    test.main.registry.setLimit('b', 'read');
+    await refused('/endpoints/key-a', old);
+
+    const levels = [
+      { 'access-a': 'none', 'access-b': 'read' },
+      { 'access-a': 'send', 'access-b': 'none' },
+    ];
+    for (const level of levels) {
+      await saved('/endpoints/key-a', { ...(await open('/endpoints/key-a')), ...level });
+      expect(endpoint('key-a')?.ownFilters).toEqual(filters);
+    }
+    expect(changes().map((record) => 'fields' in record && record.fields)).toEqual([
+      ['access'],
+      ['access'],
+    ]);
   });
 
   it('saves the name, the slug and the levels, and logs only the field names', async () => {

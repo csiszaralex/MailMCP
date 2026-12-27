@@ -6,7 +6,7 @@ import { SESSION_IDLE_MS } from '../../src/admin/session.js';
 import { texts } from '../../src/admin/texts/index.js';
 import { GoogleOAuth } from '../../src/google/oauth.js';
 import type { TestOutcome } from '../../src/mail/connection-test.js';
-import type { AccountRow } from '../../src/store/config-store.js';
+import { ConfigStore, type AccountRow } from '../../src/store/config-store.js';
 import {
   ADMIN_URL,
   createAdminTest,
@@ -16,6 +16,7 @@ import {
   type AdminTest,
 } from './admin-fixture.js';
 import { createTestApp } from './auth-fixture.js';
+import { ruleFrom, storedRule } from './config-row-fixture.js';
 
 const CLIENT = { clientId: 'client-1.example.com', clientSecret: 'SECRET-client' };
 const MAIL_SCOPE = 'https://mail.google.com/';
@@ -117,7 +118,7 @@ function makeGoogle(): AccountRow {
   const row = account('a');
   if (row === undefined) throw new Error('no such account');
   const secret = { auth: 'google', value: 'SECRET-old-refresh' } as const;
-  const input = { ...row, provider: 'gmail' } as const;
+  const input = { ...row, provider: 'gmail', filter: 'keep' } as const;
   test.main.registry.saveAccount('a', input, secret, { result: 'ok', at: 0 }, undefined);
   const saved = account('a');
   if (saved === undefined) throw new Error('no such account');
@@ -366,6 +367,17 @@ describe('signing in with Google', () => {
     expect(test.records).toEqual([
       { event: 'admin_change', action: 'google_signed_in', target: 'a', fields: ['password'] },
     ]);
+  });
+
+  it('keeps the stored filter, from the overview and from the form', async () => {
+    const filter = storedRule(ruleFrom('x'));
+    new ConfigStore(test.main.db).setAccountFilter('a', filter.json);
+    makeGoogle();
+    await comeBack(await start('/accounts/a/sign-in', {}));
+    expect(secretOf('a').value).not.toBe('SECRET-old-refresh');
+    expect(account('a')?.filter).toEqual(filter);
+    await comeBack(await start('/accounts/a', { ...(await open('/accounts/a')), signin: '1' }));
+    expect(account('a')?.filter).toEqual(filter);
   });
 
   it('the button of the overview only works for a Google account', async () => {

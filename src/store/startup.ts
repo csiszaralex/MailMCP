@@ -47,6 +47,7 @@ export function importRows(
       provider: account.provider,
       auth: account.auth,
       signInNeeded: false,
+      filter: null,
       limit: account.level,
       askBeforeSend: account.askBeforeSend,
       signature: account.signature,
@@ -62,6 +63,7 @@ export function importRows(
       slug: account.id,
       name: account.name,
       access: new Map([[account.key, account.level]]),
+      filters: new Map(),
     })),
   };
 }

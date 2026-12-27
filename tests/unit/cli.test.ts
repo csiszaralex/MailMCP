@@ -17,7 +17,13 @@ import { openFile } from '../../src/store/schema.js';
 import { DATA_KEY_BYTES } from '../../src/store/secret-box.js';
 import { GrantStore } from '../../src/store/grant-store.js';
 import { Store, storePath } from '../../src/store/store.js';
-import { openCurrent, openVersion1, openVersion2, schemaOf } from './store-fixture.js';
+import {
+  openCurrent,
+  openVersion1,
+  openVersion2,
+  openVersion3,
+  schemaOf,
+} from './store-fixture.js';
 
 const NOW = Date.UTC(2026, 10, 26, 12, 0, 0);
 const GOOD_PASSWORD = 'correct horse battery staple';
@@ -226,7 +232,8 @@ describe('tokens and the schema version', () => {
   it.each([
     [1, openVersion1],
     [2, openVersion2],
-    [3, openCurrent],
+    [3, openVersion3],
+    [4, openCurrent],
   ])(
     'tokens list and revoke work on version %i and leave it there',
     async (version, openVersion) => {
@@ -279,14 +286,14 @@ describe('tokens and the schema version', () => {
 
   it('the CLI refuses a newer database and leaves it as it was', async () => {
     const db = openCurrent(storePath(dir));
-    db.exec('PRAGMA user_version = 4');
+    db.exec('PRAGMA user_version = 5');
     db.close();
     const before = currentSchema();
     const h = harness([]);
     expect(await runCli(['tokens', 'list'], h.io)).toBe(1);
     expect(h.out()).toBe('');
     expect(h.err()).toBe(
-      'mailmcp: The database was written by a newer version (schema 4, supported 3).\n',
+      'mailmcp: The database was written by a newer version (schema 5, supported 4).\n',
     );
     expect(currentSchema()).toEqual(before);
   });

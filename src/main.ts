@@ -31,15 +31,18 @@ import { connectImap, ConnectionTester, verifySmtp } from './mail/connection-tes
 import { credentialLookup } from './mail/credentials.js';
 import { tlsSmtpSender } from './smtp/sender.js';
 import { BackupSchedule, writeBackup } from './store/backup.js';
+import { OwnDrafts } from './store/own-drafts.js';
 import { SecretBox } from './store/secret-box.js';
 import { openDatabase } from './store/startup.js';
 import { backupPath, Store, type LoginSurface } from './store/store.js';
 
 /** How long shutdown waits for open requests and IMAP logouts before it exits anyway. */
 const SHUTDOWN_GRACE_MS = 5_000;
-/** Expired tokens are deleted once an hour, a day after their expiry. */
+/** Old rows are deleted once an hour; an expired token a day after its expiry. */
 const PRUNE_INTERVAL_MS = 3_600_000;
 const PRUNE_AFTER_MS = 86_400_000;
+/** Then a draft nobody wrote again counts as any other mail (D114). */
+const OWN_DRAFT_KEPT_MS = 365 * 86_400_000;
 
 function cannotStart(err: Error): never {
   process.stderr.write(`mailmcp: cannot start: ${err.message}\n`);
@@ -84,6 +87,7 @@ if (started.leftoverFile) stderrStartupLogger({ event: 'accounts_file_ignored' }
 if (accountCount === 0) stderrStartupLogger({ event: 'no_accounts' });
 
 const store = new Store(db);
+const ownDrafts = new OwnDrafts(db, Date.now);
 const current = () => registry.current();
 const googleOAuth = google === undefined ? undefined : new GoogleOAuth(google, fetch, Date.now);
 const googleTokens = new GoogleTokens({
@@ -181,6 +185,7 @@ backups.start();
 
 const pruneTimer = setInterval(() => {
   store.pruneTokens(Date.now() - PRUNE_AFTER_MS);
+  ownDrafts.prune(Date.now() - OWN_DRAFT_KEPT_MS);
 }, PRUNE_INTERVAL_MS);
 pruneTimer.unref();
 

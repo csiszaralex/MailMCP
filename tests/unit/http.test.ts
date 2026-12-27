@@ -244,7 +244,7 @@ describe('endpoints that change while the server runs', () => {
   const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
 
   function addEndpoint(test: TestApp, slug: string, name: string): string {
-    const input = { slug, name, access: new Map([['b', 'read' as const]]) };
+    const input = { slug, name, access: new Map([['b', 'read' as const]]), filters: new Map() };
     const result = test.registry.saveEndpoint(null, input, undefined);
     if (!result.ok) throw new Error('the endpoint was refused');
     return result.value;
@@ -351,7 +351,12 @@ describe('endpoints that change while the server runs', () => {
   it('a code of an endpoint that changed its slug is not redeemed', async () => {
     const test = setup();
     const signedIn = await signIn(test, await openForm(test, '/mcp/a'));
-    const input = { slug: 'moved', name: 'a', access: new Map([['a', 'read' as const]]) };
+    const input = {
+      slug: 'moved',
+      name: 'a',
+      access: new Map([['a', 'read' as const]]),
+      filters: new Map(),
+    };
     expect(test.registry.saveEndpoint('key-a', input, undefined).ok).toBe(true);
     expect((await redeem(test, signedIn)).status).toBe(400);
   });

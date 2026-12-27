@@ -80,7 +80,9 @@ function signInAgain(key = 'a'): void {
   const row = main.registry.current().accounts.find((stored) => stored.key === key);
   if (row === undefined) throw new Error('no such account');
   const secret = { auth: 'google', value: NEXT_REFRESH_TOKEN } as const;
-  expect(main.registry.saveAccount(key, row, secret, null, undefined).ok).toBe(true);
+  expect(
+    main.registry.saveAccount(key, { ...row, filter: 'keep' }, secret, null, undefined).ok,
+  ).toBe(true);
 }
 
 /** A refresh the test ends by hand. */
