@@ -155,6 +155,13 @@ accounts:
     );
   });
 
+  it('rejects the id "new", the path of the admin form for a new account', () => {
+    const yaml = 'accounts: [{ id: new, address: me@example.com, provider: gmail, level: read }]';
+    expect(() => loadConfig(yaml, { MAILMCP_PASSWORD_NEW: 'secret' })).toThrow(
+      'account id "new" is reserved',
+    );
+  });
+
   it('rejects an id that cannot be used in a URL', () => {
     const yaml = `
 owner: alex
