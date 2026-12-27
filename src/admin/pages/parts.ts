@@ -1,3 +1,5 @@
+import { NAME_MAX_CHARS } from '../../config/names.js';
+import type { FieldError } from '../../config/registry.js';
 import { html, type SafeHtml } from '../../html.js';
 import type { GrantRow } from '../../store/grant-store.js';
 import { clientName } from '../client-names.js';
@@ -99,4 +101,144 @@ export function clientList(t: Texts, { grants, path, back, now }: Clients): Safe
       </li>`;
     })}
   </ul>`;
+}
+
+/** The texts of what Registry refused, by the same field names. `clients` are those that lock a slug. */
+export function errorTexts(
+  t: Texts,
+  errors: Readonly<Record<string, FieldError>>,
+  clients: readonly string[] = [],
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(errors).map(([field, error]) => {
+      const byField: Readonly<
+        Record<string, string | ((clients: readonly string[]) => string) | undefined>
+      > = t.errors[error];
+      const text = byField[field];
+      return [field, typeof text === 'function' ? text(clients) : (text ?? t.nothingSaved)];
+    }),
+  );
+}
+
+export interface SegmentsOptions {
+  /** The value and the text of each. */
+  options: readonly (readonly [string, string])[];
+  chosen: string;
+  label: string;
+}
+
+/** A segmented switch of radio inputs. With two segments site.js flips it wherever it is clicked. */
+export function segments(name: string, { options, chosen, label }: SegmentsOptions): SafeHtml {
+  return html`<div
+    class="seg ${options.length === 2 && 'two'}"
+    role="radiogroup"
+    aria-label="${label}"
+  >
+    ${options.map(
+      ([value, text]) =>
+        html`<label data-text="${text}"
+          ><input
+            type="radio"
+            name="${name}"
+            value="${value}"
+            ${value === chosen && html`checked`}
+          /><span>${text}</span></label
+        >`,
+    )}
+  </div>`;
+}
+
+/** The message under a field; its input names it in aria-describedby as `<name>-error`. */
+export function fieldError(name: string, error: string | undefined): SafeHtml | false {
+  return (
+    error !== undefined &&
+    html`<p class="error" id="${name}-error">${icon('warn')}<span>${error}</span></p>`
+  );
+}
+
+export const invalid = (error: string | undefined): SafeHtml | false =>
+  error !== undefined && html`aria-invalid="true"`;
+
+export interface TextFieldOptions {
+  hint?: string;
+  error?: string | undefined;
+  /** More attributes of the input. */
+  attrs?: SafeHtml;
+}
+
+export function textField(
+  name: string,
+  label: string,
+  value: string,
+  { hint, error, attrs }: TextFieldOptions = {},
+): SafeHtml {
+  return html`<div class="field">
+    <label for="${name}">${label}</label
+    ><input
+      id="${name}"
+      name="${name}"
+      value="${value}"
+      ${attrs}
+      ${invalid(error)}
+      aria-describedby="${name}-hint ${name}-error"
+    />${hint !== undefined && html`<p class="hint" id="${name}-hint">${hint}</p>`}${fieldError(
+      name,
+      error,
+    )}
+  </div>`;
+}
+
+/** For an account id or a slug: site.js rewrites what is typed there, and shows refusedNote. */
+export const ID_ATTRS = html`maxlength="${NAME_MAX_CHARS}" autocomplete="off" autocapitalize="none"
+spellcheck="false" data-id`;
+
+/** Shown by site.js when something typed could not be kept. */
+export function refusedNote(t: Texts, name: string): SafeHtml {
+  return html`<p class="error" id="${name}-refused" data-refused role="status" hidden>
+    ${icon('warn')}<span>${t.allowed}</span>
+  </p>`;
+}
+
+/** The top of an editor: its title and, after a refused save, the reason. */
+export function editorHead(
+  t: Texts,
+  title: SafeHtml | string,
+  reason: string | undefined,
+  /** What else can be done about it. */
+  more?: SafeHtml | false,
+): SafeHtml {
+  return html`<div class="title">
+      <a class="btn small" href="/">${icon('left')}${t.access}</a>
+      <h1>${title}</h1>
+    </div>
+    ${
+      reason !== undefined &&
+      html`<div class="problem" role="alert" tabindex="-1">
+        ${icon('warn')}
+        <div>
+          <p><b>${t.nothingSaved}</b> ${reason}</p>
+          ${more}
+        </div>
+      </div>`
+    }`;
+}
+
+/** The buttons under a form. `applies` says who the change reaches. */
+export function formBar(t: Texts, verb: string, applies?: SafeHtml): SafeHtml {
+  return html`<div class="bar">
+    <button class="btn primary">${verb}</button><a class="btn" href="/" data-discard>${t.cancel}</a>
+    <p class="live"><span class="dirty" hidden>${t.unsaved} </span>${applies}</p>
+  </div>`;
+}
+
+/** Opened by site.js when a link would lose edits. */
+export function leaveDialog(t: Texts): SafeHtml {
+  return html`<dialog id="leave" aria-labelledby="leave-t">
+    <h2 id="leave-t">${t.leaveTitle}</h2>
+    <p>${t.leaveText}</p>
+    <div class="answers">
+      <button type="button" class="btn" data-close autofocus>${t.stay}</button
+      ><button type="button" class="btn danger solid" data-leave>${t.leave}</button>
+    </div>
+  </dialog>`;
 }

@@ -6,24 +6,47 @@ import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { CredentialChecker } from '../auth/credentials.js';
 import type { Clock, TokenService } from '../auth/tokens.js';
-import type { Registry } from '../config/registry.js';
+import {
+  accountRevision,
+  normalizeAccount,
+  type FieldError,
+  type Registry,
+} from '../config/registry.js';
+import { BUILT_IN_ENDPOINT_KEY } from '../config/snapshot.js';
 import type { AccessLevel } from '../config/types.js';
 import { html } from '../html.js';
 import { clientIp } from '../http/client-ip.js';
 import type { Fields } from '../http/form-body.js';
 import { errorClass, type HttpErrorLogger } from '../log.js';
+import type { ConnectionTester } from '../mail/connection-test.js';
+import {
+  accountToTest,
+  byFormField,
+  connectionOf,
+  inputOf,
+  NEW_ACCOUNT,
+  readValues,
+  testRecord,
+  valuesOf,
+  whyNot,
+} from './account-form.js';
 import { clientName } from './client-names.js';
 import { formLimit, formParser, localPath } from './forms.js';
 import {
   describeChange,
   levelOf,
+  movedByLimit,
   parseLevel,
+  rankOf,
+  signedIn,
   writeLevel,
   type LevelTarget,
 } from './level-changes.js';
 import type { AdminLogger } from './log.js';
+import { accountPage, type AccountView } from './pages/account.js';
 import { layout, type Flash, type PageContext } from './pages/layout.js';
 import { overviewPage } from './pages/overview.js';
+import { errorTexts } from './pages/parts.js';
 import { signInPage, type SignInError } from './pages/sign-in.js';
 import { AdminCookies, requestRules, securityHeaders } from './security.js';
 import { SessionStore, type Session } from './session.js';
@@ -37,6 +60,7 @@ export interface AdminDeps {
   clock: Clock;
   registry: Registry;
   tokens: TokenService;
+  tester: Pick<ConnectionTester, 'test'>;
   behindProxy: boolean;
   /** The connection's peer address; injected so tests need no real Node server. */
   remoteAddress: (c: Context) => string | undefined;
@@ -158,6 +182,129 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     return c.redirect('/', 303);
   };
 
+  /** The page of one account, or of a new one with key null, over what is stored now. */
+  const showAccount = (
+    c: AdminContext,
+    key: string | null,
+    refused: Partial<AccountView> = {},
+  ): Response => {
+    const snapshot = registry.current();
+    const saved = snapshot.accounts.find((account) => account.key === key);
+    if (key !== null && saved === undefined) return missing(c);
+    const view: AccountView = {
+      saved,
+      values: saved === undefined ? NEW_ACCOUNT : valuesOf(saved),
+      revision: saved === undefined ? undefined : accountRevision(saved),
+      snapshot,
+      clients: signedIn(registry.liveGrants(BUILT_IN_ENDPOINT_KEY)),
+      now: deps.clock(),
+      ...refused,
+    };
+    return show(c, (ctx) => accountPage(ctx, view), refused.errors === undefined ? 200 : 422);
+  };
+
+  /**
+   * A test takes up to TEST_TIMEOUT_MS. If the browser was signed out by then, nothing is written
+   * and no password is held for it.
+   */
+  const signedOut = (c: AdminContext): boolean => sessions.get(c.var.sessionId) === undefined;
+
+  /** Adds an account (key null) or saves one; the order of the steps is D56 and D67. */
+  const saveAccount = async (c: AdminContext, key: string | null): Promise<Response> => {
+    const { form, session } = c.var;
+    const t = textsOf(c);
+    const saved = registry.current().accounts.find((account) => account.key === key);
+    const values = readValues(form);
+    const { input, errors: formErrors } = inputOf(values, saved);
+    // What is tested and what a held password is bound to is exactly what is saved.
+    const account = normalizeAccount(input);
+    const connection = connectionOf(account);
+    // Undefined would skip the check, so an edit without a revision is one of no known version.
+    const revision = key === null ? undefined : (form.revision ?? '');
+
+    const typed = form.password ?? '';
+    const held = typed === '' ? session.held.find(form.held, key, connection) : undefined;
+    const password = typed === '' ? held?.password : typed;
+    // The page said that the password is remembered. Falling back to the saved one would look like
+    // a save of the typed one.
+    const forgotten = password === undefined && (form.held ?? '') !== '';
+    let outcome = held?.outcome ?? null;
+    let testedAt = held?.testedAt ?? null;
+
+    const review = (): Record<string, FieldError> => ({
+      ...formErrors,
+      ...registry.checkAccount(key, input, password !== undefined, revision),
+    });
+    const refuse = (errors: Record<string, FieldError>, failed?: string): Response => {
+      if (errors.key !== undefined) {
+        // Gone, or changed meanwhile: then the edits are dropped, because saving them again would
+        // undo that change.
+        session.held.clear();
+        if (errors.key === 'invalid') return missing(c);
+        return showAccount(c, key, { errors: errorTexts(t, { key: errors.key }) });
+      }
+      // During the test it may have run out, or another form of this session may have cleared or
+      // replaced it.
+      const still = held && session.held.find(held.id, key, connection);
+      const gone = forgotten || (held !== undefined && still === undefined);
+      let heldId = still?.id;
+      if (still !== undefined) Object.assign(still, { outcome, testedAt });
+      else if (typed !== '') {
+        const kept = { accountKey: key, connection, password: typed, outcome, testedAt };
+        heldId = session.held.hold(kept).id;
+      }
+      // Without the password: a changed connection needs it, and then a blank field keeps nothing.
+      const left = gone ? registry.checkAccount(key, input, false, revision).password : undefined;
+      const texts = byFormField(
+        errorTexts(t, left === undefined ? errors : { ...errors, password: left }),
+      );
+      if (gone && key === null) texts.password = t.pwForgottenNew;
+      else if (gone && left === undefined) texts.password = t.pwForgotten;
+      return showAccount(c, key, {
+        values,
+        revision,
+        unsaved: true,
+        errors: texts,
+        // Saving anyway needs the password that was tested.
+        failed: gone ? undefined : failed,
+        heldId,
+      });
+    };
+
+    const errors = review();
+    if (forgotten || Object.keys(errors).length > 0) return refuse(errors);
+
+    const anyway = form.anyway !== undefined;
+    if (password !== undefined && !(anyway && outcome !== null)) {
+      outcome = await deps.tester.test(accountToTest(account), password);
+      testedAt = deps.clock();
+      if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
+      const later = review();
+      if (Object.keys(later).length > 0) return refuse(later);
+      const failed = whyNot(t, outcome, account);
+      if (failed !== undefined && !anyway) return refuse({}, failed);
+    }
+
+    const test = outcome === null ? null : testRecord(outcome, testedAt ?? deps.clock());
+    const result = registry.saveAccount(key, input, password, test, revision);
+    if (!result.ok) return refuse(result.errors);
+    session.held.clear();
+
+    const action = key === null ? 'account_added' : 'account_saved';
+    if (result.changed.length > 0) logChange(action, result.value, result.changed);
+    const changed = key === null ? [`:${result.value}`] : [];
+    let text = key === null ? t.tAdded(account.name) : t.tSaved(account.name);
+    if (saved !== undefined && saved.limit !== account.limit) {
+      text += ` ${t.tLimitNow(t.levels[rankOf(account.limit)] ?? '')}`;
+      const moved = movedByLimit(registry.current(), saved.key, saved.limit, account.limit);
+      changed.push(`:${saved.key}`, ...moved.map((endpoint) => `${endpoint.key}:${saved.key}`));
+    }
+    if (outcome === null) session.flash = { text, changed };
+    else if (outcome.result === 'ok') session.flash = { tone: 'ok', text, changed };
+    else session.flash = { tone: 'bad', text: t.tAnyway(account.name), changed };
+    return c.redirect('/', 303);
+  };
+
   const showSignIn = (
     c: Context,
     error: SignInError | null,
@@ -238,6 +385,48 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     // An account always has a limit: 'none' is not one.
     const to = level === null ? undefined : level;
     return changeLevel(c, { endpointKey: null, accountKey: c.req.param('key') }, to);
+  });
+
+  // Before the routes with a key.
+  app.get('/accounts/new', (c) => showAccount(c, null));
+  app.post('/accounts/new', (c) => saveAccount(c, null));
+  app.get('/accounts/:key', (c) => showAccount(c, c.req.param('key')));
+  app.post('/accounts/:key', (c) => saveAccount(c, c.req.param('key')));
+  app.post('/accounts/:key/test', async (c) => {
+    const key = c.req.param('key');
+    // The password of this very object, tried with its own servers; the result is only stored if
+    // the account still has that connection.
+    const account = registry.current().mailAccounts.get(key);
+    if (account === undefined) return missing(c);
+    const outcome = await deps.tester.test(account, registry.passwordFor(account));
+    if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
+    if (!registry.current().mailAccounts.has(key)) return missing(c);
+
+    const t = textsOf(c);
+    const why = whyNot(t, outcome, account);
+    c.var.session.flash =
+      why === undefined
+        ? { tone: 'ok', text: t.tTestOk(account.name) }
+        : { tone: 'bad', text: t.tTestBad(account.name, why) };
+    // 'limited' says nothing about this password: no login was tried.
+    if (outcome.result !== 'limited') {
+      const test = testRecord(outcome, deps.clock());
+      if (registry.setTest(key, account.connectionKey, test)) {
+        logChange('account_tested', key, ['test']);
+      } else {
+        c.var.session.flash = { tone: 'bad', text: t.tTestMoved(account.name) };
+      }
+    }
+    return c.redirect(`/accounts/${encodeURIComponent(key)}`, 303);
+  });
+  app.post('/accounts/:key/delete', (c) => {
+    const key = c.req.param('key');
+    const account = registry.current().accounts.find((row) => row.key === key);
+    if (account === undefined || !registry.deleteAccount(key)) return missing(c);
+    c.var.session.held.clear();
+    c.var.session.flash = { text: textsOf(c).tDeletedAccount(account.name) };
+    logChange('account_deleted', key, []);
+    return c.redirect('/', 303);
   });
 
   app.post('/undo', (c) => {

@@ -5,19 +5,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hashPassword } from '../../src/auth/password.js';
+import { TokenService } from '../../src/auth/tokens.js';
+import { base32Decode, totpAt } from '../../src/auth/totp.js';
 import { backupPath } from '../../src/store/backup.js';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { inTransaction, openFile } from '../../src/store/schema.js';
 import { newDataKey, SecretBox } from '../../src/store/secret-box.js';
 import { openDatabase } from '../../src/store/startup.js';
-import { storePath } from '../../src/store/store.js';
+import { Store, storePath } from '../../src/store/store.js';
 
 /** Runs the real entry point in a child process. No mail server: nothing here logs in to one. */
 
 /** How long a child may take to listen or to stop; it is killed after that. */
 const CHILD_LIMIT_MS = 20_000;
 
-const PASSWORD_HASH = hashPassword('correct horse battery staple');
+const PASSWORD = 'correct horse battery staple';
+const PASSWORD_HASH = hashPassword(PASSWORD);
+const TOTP_SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
 const DATA_KEY = newDataKey();
 const YAML = `
 accounts:
@@ -82,7 +86,7 @@ function launch(port: number, env: Record<string, string>): Child {
       MAILMCP_DATA_DIR: dataDir,
       MAILMCP_ACCOUNTS_FILE: accountsFile,
       MAILMCP_ADMIN_PASSWORD_HASH: PASSWORD_HASH,
-      MAILMCP_TOTP_SECRET: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+      MAILMCP_TOTP_SECRET: TOTP_SECRET,
       ...env,
     },
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -107,6 +111,7 @@ function launch(port: number, env: Record<string, string>): Child {
 }
 
 interface Server {
+  publicUrl: string;
   /** The status of a request without a token. */
   status: (path: string) => Promise<number>;
   /** The whole log, without the times and with PORT for the port. */
@@ -129,6 +134,7 @@ async function serve(env: Record<string, string> = {}, adminPort?: number): Prom
     });
   });
   return {
+    publicUrl: `http://127.0.0.1:${String(port)}`,
     status: async (path) => {
       const response = await fetch(`http://127.0.0.1:${String(port)}${path}`);
       await response.body?.cancel();
@@ -259,6 +265,88 @@ describe('main', () => {
         'mailmcp: admin interface listening on 127.0.0.1:ADMIN, URL http://127.0.0.1:ADMIN',
         '{"event":"admin_login_failed","ip":"198.51.100.1"}',
       ].sort(),
+    );
+    await server.stop();
+  });
+
+  it('a change on the admin port reaches a client of the public port at once', async () => {
+    writeFileSync(accountsFile, YAML.replace('level: read', 'level: send'));
+    const adminPort = await freePort();
+    const adminUrl = `http://127.0.0.1:${String(adminPort)}`;
+    const server = await serve(
+      {
+        ...MAILBOX_PASSWORD,
+        MAILMCP_ADMIN_URL: adminUrl,
+        MAILMCP_ADMIN_PORT: String(adminPort),
+      },
+      adminPort,
+    );
+    const endpoint = `${server.publicUrl}/mcp/a`;
+    // Written into the database of the running server, instead of the whole public sign-in.
+    const db = openFile(storePath(dataDir));
+    const tokens = new TokenService(new Store(db), Date.now, () => undefined);
+    const grant = tokens.createGrant({
+      clientId: 'https://c.example/id',
+      resource: endpoint,
+      scope: '',
+    });
+    const token = tokens.issue(grant, '127.0.0.1').access_token;
+    db.close();
+    const mcp = async (method: string, params: object = {}): Promise<Response> =>
+      fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-method': method,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method,
+          params: {
+            ...params,
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': { name: 'test', version: '0.0.0' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          },
+        }),
+      });
+    const admin = async (path: string, form: object, cookie = ''): Promise<Response> =>
+      fetch(`${adminUrl}${path}`, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { origin: adminUrl, cookie },
+        body: new URLSearchParams({ ...form }),
+      });
+
+    expect(await (await mcp('tools/list')).text()).toContain('"name":"send"');
+    const listening = await mcp('subscriptions/listen', {
+      notifications: { toolsListChanged: true },
+    });
+    const totp = totpAt(base32Decode(TOTP_SECRET), Math.floor(Date.now() / 30_000));
+    const signedIn = await admin('/sign-in', { password: PASSWORD, totp });
+    const cookie = signedIn.headers.get('set-cookie')?.split(';')[0];
+    const changed = await admin('/accounts/a/limit', { level: 'read' }, cookie);
+    expect(changed.headers.get('location')).toBe('/');
+
+    expect(await (await mcp('tools/list')).text()).not.toContain('"name":"send"');
+    // Only the onChange listener of main.ts can send this.
+    let events = '';
+    const reader = listening.body?.pipeThrough(new TextDecoderStream()).getReader();
+    while (reader !== undefined && !events.includes('notifications/tools/list_changed')) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error(`The subscription ended: ${events}`);
+      events += value;
+    }
+    // Left open, it would hold up the stop.
+    await reader?.cancel();
+    expect(server.log()).toContain(
+      '{"event":"admin_change","action":"limit_set","target":"a","fields":["limit"]}',
     );
     await server.stop();
   });

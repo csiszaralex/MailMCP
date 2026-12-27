@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HOLD_MS, PasswordSlot } from '../../src/admin/held-password.js';
 import { SESSION_IDLE_MS, SESSION_MAX_MS, SessionStore } from '../../src/admin/session.js';
 
 const START = 1_800_000_000_000;
@@ -20,7 +21,8 @@ describe('SessionStore', () => {
     expect(a).not.toBe(b);
     expect(Buffer.from(a, 'base64url').length).toBe(32);
     const session = sessions.get(a);
-    expect(session).toEqual({ flash: null, undo: null, held: null });
+    expect(session).toMatchObject({ flash: null, undo: null });
+    expect(session?.held).toBeInstanceOf(PasswordSlot);
     expect(sessions.get(a)).toBe(session);
     expect(sessions.get(b)).not.toBe(session);
   });
@@ -71,5 +73,75 @@ describe('SessionStore', () => {
     setNow(START);
     expect(sessions.get(first)).toBeUndefined();
     expect(sessions.get(second)).toBeUndefined();
+  });
+});
+
+describe('PasswordSlot', () => {
+  const held = {
+    accountKey: 'a',
+    connection: 'c',
+    password: 'typed password',
+    outcome: null,
+    testedAt: null,
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('gives the password only for its id, account and connection', () => {
+    const slot = new PasswordSlot(() => START);
+    for (const [other, accountKey, connection] of [
+      ['x', 'a', 'c'],
+      ['', 'b', 'c'],
+      ['', null, 'c'],
+      ['', 'a', 'd'],
+    ] as const) {
+      const { id } = slot.hold(held);
+      expect(slot.find(other || id, accountKey, connection)).toBeUndefined();
+      // Only another form's id leaves it: the form it was held for can never use it any more.
+      expect(slot.find(id, 'a', 'c')?.password).toBe(other === '' ? undefined : 'typed password');
+    }
+  });
+
+  it('holds one at a time, for 5 minutes by the clock and by its own timer', () => {
+    vi.useFakeTimers();
+    let now = START;
+    const slot = new PasswordSlot(() => now);
+    const first = slot.hold(held);
+    const second = slot.hold({ ...held, password: 'another password' });
+    expect(slot.find(first.id, 'a', 'c')).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(1);
+
+    now = START + HOLD_MS - 1;
+    expect(slot.find(second.id, 'a', 'c')?.password).toBe('another password');
+    now = START + HOLD_MS;
+    expect(slot.find(second.id, 'a', 'c')).toBeUndefined();
+
+    // With the clock back, one that was only out of date would be there again.
+    now = START;
+    const third = slot.hold(held);
+    expect(slot.find(third.id, 'a', 'c')).toBeDefined();
+    vi.advanceTimersByTime(HOLD_MS);
+    expect(slot.find(third.id, 'a', 'c')).toBeUndefined();
+  });
+
+  it('forgets when the session ends, signed out or expired', () => {
+    vi.useFakeTimers();
+    const { sessions, setNow } = setup();
+    const [out, late] = [sessions.create(), sessions.create()].map((id) => {
+      const slot = sessions.get(id)?.held;
+      if (slot === undefined) throw new Error('no session');
+      return { id, slot, held: slot.hold(held) };
+    });
+    if (out === undefined || late === undefined) throw new Error('no session');
+    sessions.delete(out.id);
+    expect(out.slot.find(out.held.id, 'a', 'c')).toBeUndefined();
+    expect(late.slot.find(late.held.id, 'a', 'c')).toBeDefined();
+    setNow(START + SESSION_IDLE_MS);
+    sessions.get('another');
+    expect(vi.getTimerCount()).toBe(0);
+    setNow(START);
+    expect(late.slot.find(late.held.id, 'a', 'c')).toBeUndefined();
   });
 });

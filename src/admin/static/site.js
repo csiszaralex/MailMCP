@@ -195,7 +195,8 @@ const refresh =
         $$('[data-identity]', form).some(
           (el) => (server || !el.closest('.if-server')) && el.value.trim() !== el.dataset.saved,
         );
-      const stale = moved || form.elements.password.value !== '';
+      // A `held` field stands for a typed password that waits on the server.
+      const stale = moved || form.elements.password.value !== '' || 'held' in form.elements;
       for (const el of $$('.tested')) el.hidden = stale;
       for (const el of $$('.tester .stale, .state .stale')) el.hidden = !stale;
       $('[data-test]').disabled = stale;
@@ -215,6 +216,19 @@ const refresh =
   });
 
 if (form) {
+  // A save can take 20 seconds with its connection test; a second click must not start another one.
+  // The buttons stay enabled: a disabled one would not send its own name. The timer is for a load
+  // that the user stopped, after which no pageshow comes.
+  const idle = () => form.removeAttribute('aria-busy');
+  form.addEventListener('submit', (e) => {
+    if (form.matches('[aria-busy]')) {
+      e.preventDefault();
+      return;
+    }
+    form.setAttribute('aria-busy', 'true');
+    setTimeout(idle, 25_000);
+  });
+  addEventListener('pageshow', idle);
   form.addEventListener('input', refresh);
   const { address, user, name, slug, id } = form.elements;
   if (user) {
