@@ -3,13 +3,14 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashPassword } from '../../src/auth/password.js';
 import { TokenService } from '../../src/auth/tokens.js';
 import { base32Decode, totpAt } from '../../src/auth/totp.js';
 import { backupPath } from '../../src/store/store.js';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { inTransaction, openFile } from '../../src/store/schema.js';
+import { indexPath } from '../../src/filter/index-builder.js';
 import { newDataKey, SecretBox } from '../../src/store/secret-box.js';
 import { openDatabase } from '../../src/store/startup.js';
 import { Store, storePath } from '../../src/store/store.js';
@@ -349,6 +350,71 @@ describe('main', () => {
       '{"event":"admin_change","action":"limit_set","target":"a","fields":["limit"]}',
     );
     await server.stop();
+  });
+
+  it('builds the index of a filter at the start and after a change', async () => {
+    // Takes connections and closes them, as a mail server that is not well.
+    let connections = 0;
+    const mailServer = createServer((socket) => {
+      connections += 1;
+      socket.on('error', () => undefined).destroy();
+    });
+    await new Promise<void>((resolve) => {
+      mailServer.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      const { port } = mailServer.address() as AddressInfo;
+      writeFileSync(
+        accountsFile,
+        YAML.replace('host: imap.example.com, port: 993', `host: 127.0.0.1, port: ${String(port)}`),
+      );
+      const { db } = await openDatabase({
+        dataDir,
+        box: new SecretBox(Buffer.from(DATA_KEY, 'base64')),
+        accountsFile,
+        env: MAILBOX_PASSWORD,
+      });
+      const rule = {
+        show: { op: 'and', items: [] },
+        hide: { op: 'or', items: [{ field: 'from', rel: 'is', value: 'bank@example.com' }] },
+      };
+      db.prepare('UPDATE accounts SET filter = ?').run(JSON.stringify(rule));
+      db.close();
+      const adminPort = await freePort();
+      const adminUrl = `http://127.0.0.1:${String(adminPort)}`;
+      const server = await serve(
+        { MAILMCP_ADMIN_URL: adminUrl, MAILMCP_ADMIN_PORT: String(adminPort) },
+        adminPort,
+      );
+      const failures = () =>
+        server.log().filter((line) => line.startsWith('{"event":"filter_index_failed"'));
+      await vi.waitFor(() => {
+        expect(failures()).toHaveLength(1);
+      }, 10_000);
+      expect(failures()[0]).toContain('"account":"a","error":{"name":"MailError"');
+      expect(existsSync(indexPath(dataDir))).toBe(true);
+      const before = connections;
+      expect(before).toBeGreaterThan(0);
+
+      const post = (path: string, form: object, cookie = ''): Promise<Response> =>
+        fetch(`${adminUrl}${path}`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { origin: adminUrl, cookie },
+          body: new URLSearchParams({ ...form }),
+        });
+      const totp = totpAt(base32Decode(TOTP_SECRET), Math.floor(Date.now() / 30_000));
+      const signedIn = await post('/sign-in', { password: PASSWORD, totp });
+      const cookie = signedIn.headers.get('set-cookie')?.split(';')[0];
+      await post('/accounts/a/limit', { level: 'draft' }, cookie);
+      // Long before the first retry, which comes after a minute.
+      await vi.waitFor(() => {
+        expect(failures()).toHaveLength(2);
+      }, 10_000);
+      await server.stop();
+    } finally {
+      mailServer.close();
+    }
   });
 
   it('stops when the admin port is taken, and says so', async () => {

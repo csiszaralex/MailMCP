@@ -12,6 +12,7 @@ import { GREENMAIL_PASSWORD, plainConnector, plainLogins } from './greenmail-cli
 import { seed, startGreenMail, type GreenMail } from './greenmail.js';
 import { OwnDrafts } from '../../src/store/own-drafts.js';
 import type { AppOptions } from '../../src/http/app.js';
+import { noIndex } from '../unit/index-fixture.js';
 
 /**
  * The admin interface and the MCP side on one registry, against a mail server: the parts wired as in
@@ -71,6 +72,7 @@ beforeEach(async () => {
     () => undefined,
     new OwnDrafts(main.db, main.now),
     main.now,
+    noIndex,
   );
   main.registry.onChange((change) => {
     for (const key of goneConnectionKeys(change.previous, change.current)) pool.retire(key);

@@ -2,27 +2,19 @@ import type { FetchMessageObject, FetchQueryObject, ListResponse } from 'imapflo
 import type { AccountFilter } from '../config/snapshot.js';
 import type { Account } from '../config/types.js';
 import { MailError } from '../errors.js';
-import {
-  GMAIL_SYSTEM,
-  gmailLabels,
-  isGmailSystemPath,
-  knownNames,
-  missingNames,
-  touchesRules,
-} from '../filter/labels.js';
-import {
-  hasDate,
-  labelConditions,
-  needsAttachments,
-  passes,
-  type FilterRule,
-  type MessageFacts,
-} from '../filter/rule.js';
+import { GMAIL_SYSTEM, knownNames, missingNames, touchesRules } from '../filter/labels.js';
+import { passes, type FilterRule, type MessageFacts } from '../filter/rule.js';
 import type { ImapClient } from '../imap/client.js';
 import { unknownMailbox, type OpenMailbox } from '../imap/mailbox-lock.js';
-import { openedPath } from '../imap/mailboxes.js';
+import { listedFolders, mailFolders, openedPath } from '../imap/mailboxes.js';
 import { draftIdentity, type DraftOwners } from './draft-owners.js';
-import { collectAttachments, toAddresses } from './message-parts.js';
+import {
+  arrivalTime,
+  fixedFacts,
+  fixedFactsQuery,
+  messageLabels,
+  namesLabels,
+} from './message-facts.js';
 import { messageGone } from './ref-checks.js';
 
 /** UIDs of messages that exist, in the order asked; one that does not is in neither list. */
@@ -83,10 +75,10 @@ export function hiddenByFilter(): MailError {
   );
 }
 
-export function filterPreparing(): MailError {
+export function filterPreparing(percent: number): MailError {
   return new MailError(
     'filter_preparing',
-    "The owner's filter is being prepared for searching; try again in a minute.",
+    `The owner's filter is being prepared for searching (${String(percent)}%); try again in a minute.`,
   );
 }
 
@@ -105,7 +97,7 @@ function ruledName(): MailError {
 }
 
 /** One command line holds at most this many UIDs. */
-const FETCH_BATCH = 500;
+export const FETCH_BATCH = 500;
 
 /** Fetches messages of the locked mailbox, by UID. */
 export async function fetchByUid(
@@ -120,10 +112,6 @@ export async function fetchByUid(
   }
   return found;
 }
-
-/** A folder that only groups others holds no mail, so for a filter it does not exist. */
-const holdsMail = ({ flags }: ListResponse): boolean =>
-  ![...flags].some((flag) => /^\\(noselect|nonexistent)$/i.test(flag));
 
 /**
  * The folders that collect the mail of others (RFC 6154, RFC 8457). A guess from the name counts
@@ -154,8 +142,6 @@ export function visibilityFor(deps: VisibilityDeps): Visibility {
 
 class FilteredVisibility implements Visibility {
   readonly filter: AccountFilter;
-  /** One LIST per lock: withMailbox gives a new object each time. */
-  readonly #listed = new WeakMap<OpenMailbox, Promise<ListResponse[]>>();
 
   constructor(private readonly deps: VisibilityDeps) {
     this.filter = deps.filter;
@@ -241,9 +227,7 @@ class FilteredVisibility implements Visibility {
   async #folderOf(client: ImapClient, mailbox: OpenMailbox): Promise<ListResponse | undefined> {
     const rules = this.#rules();
     if (!namesLabels(rules)) return undefined;
-    const pending = this.#listed.get(mailbox) ?? client.list();
-    this.#listed.set(mailbox, pending);
-    const listed = await pending;
+    const listed = await listedFolders(client, mailbox);
     this.#assertNamesExist(rules, listed);
     // A server may open a folder by a second name, which the rules would not know.
     const folder = listed.find((box) => box.path === mailbox.path);
@@ -264,10 +248,7 @@ class FilteredVisibility implements Visibility {
 
   #factsQuery(rules: readonly FilterRule[]): FetchQueryObject {
     return {
-      uid: true,
-      envelope: true,
-      ...(rules.some(hasDate) ? { internalDate: true } : {}),
-      ...(rules.some(needsAttachments) ? { bodyStructure: true } : {}),
+      ...fixedFactsQuery(rules),
       ...(this.#gmail && namesLabels(rules) ? { labels: true } : {}),
     };
   }
@@ -278,25 +259,10 @@ class FilteredVisibility implements Visibility {
     folder: OpenMailbox | ListResponse,
     msg: FetchMessageObject,
   ): MessageFacts | null {
-    const { envelope, bodyStructure, internalDate, labels } = msg;
-    if (envelope === undefined) return null;
-    if (bodyStructure === undefined && rules.some(needsAttachments)) return null;
-    if (this.#gmail && labels === undefined && namesLabels(rules)) return null;
-    const { path, specialUse } = folder;
-    // Its label is known by its special use only, and Gmail leaves it out of the labels.
-    if (this.#gmail && specialUse === undefined && isGmailSystemPath(path) && namesLabels(rules)) {
-      return null;
-    }
-    return {
-      from: toAddresses(envelope.from).map((a) => a.address),
-      to: [...toAddresses(envelope.to), ...toAddresses(envelope.cc)].map((a) => a.address),
-      subject: envelope.subject ?? '',
-      hasAttachment: collectAttachments(bodyStructure).length > 0,
-      receivedAt: internalDate === undefined ? null : new Date(internalDate).getTime(),
-      labels: this.#gmail
-        ? gmailLabels(labels ?? [], { path, ...(specialUse === undefined ? {} : { specialUse }) })
-        : [path],
-    };
+    const fixed = fixedFacts(rules, msg);
+    const labels = namesLabels(rules) ? messageLabels(this.#gmail, folder, msg) : [];
+    if (fixed === null || labels === null) return null;
+    return { ...fixed, receivedAt: arrivalTime(msg), labels };
   }
 
   #isOwnDraft(mailbox: OpenMailbox, msg: FetchMessageObject): boolean {
@@ -310,12 +276,6 @@ function rulesOf(filter: AccountFilter): readonly FilterRule[] {
   if (filter.kind === 'broken') throw filterBroken();
   return filter.kind === 'rules' ? filter.rules : [];
 }
-
-const namesLabels = (rules: readonly FilterRule[]): boolean =>
-  rules.some((rule) => labelConditions(rule).length > 0);
-
-const mailFolders = (listed: readonly ListResponse[]): string[] =>
-  listed.filter(holdsMail).map((box) => box.path);
 
 function assertFree(
   client: ImapClient,

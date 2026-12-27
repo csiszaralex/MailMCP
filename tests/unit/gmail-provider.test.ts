@@ -12,6 +12,7 @@ import type { ImapClient } from '../../src/imap/client.js';
 import { decodeThreadId } from '../../src/ids.js';
 import { accountNamed } from './account-fixture.js';
 import { unfiltered } from '../../src/mail/visibility.js';
+import { noIndex } from './index-fixture.js';
 
 const ACCOUNT = accountNamed('personal', { key: 'k1', provider: 'gmail' });
 
@@ -69,6 +70,7 @@ describe('ImapMailProvider on Gmail', () => {
       ACCOUNT,
       new ImapPool(() => Promise.resolve(fake.client)),
       unfiltered,
+      noIndex,
     );
     const page = await provider.search('from:bob newer_than:7d', 0, 20);
     expect(fake.searches).toEqual([
@@ -89,6 +91,7 @@ describe('ImapMailProvider on Gmail', () => {
       ACCOUNT,
       new ImapPool(() => Promise.resolve(fake.client)),
       unfiltered,
+      noIndex,
     );
     await provider.search('from:bob in:trash subject:"in:spam talk"', 0, 20);
     await provider.search('IN:SPAM', 0, 20);
@@ -113,6 +116,7 @@ describe('ImapMailProvider on Gmail', () => {
       ACCOUNT,
       new ImapPool(() => Promise.resolve(fake.client)),
       unfiltered,
+      noIndex,
     );
     await expect(provider.search('in:trash in:spam', 0, 20)).rejects.toMatchObject({
       code: 'unsupported_query',
@@ -126,6 +130,7 @@ describe('ImapMailProvider on Gmail', () => {
       ACCOUNT,
       new ImapPool(() => Promise.resolve(fake.client)),
       unfiltered,
+      noIndex,
     );
     await provider.getThread(
       { kind: 'gmail', account: 'k1', gmailThreadId: '1790000000000000001' },
@@ -142,6 +147,7 @@ describe('ImapMailProvider on Gmail', () => {
       ACCOUNT,
       new ImapPool(() => Promise.resolve(fake.client)),
       unfiltered,
+      noIndex,
     );
     expect(await provider.findGmailMessage('1790000000000000002')).toEqual({
       ref: { account: 'k1', mailbox: ALL_MAIL, uidValidity: '5', uid: 77 },
@@ -158,6 +164,7 @@ describe('ImapMailProvider on Gmail', () => {
       ACCOUNT,
       new ImapPool(() => Promise.resolve(fakeGmail([]).client)),
       unfiltered,
+      noIndex,
     );
     expect(await provider.findGmailMessage('1790000000000000002')).toBeNull();
   });
@@ -167,6 +174,7 @@ describe('ImapMailProvider on Gmail', () => {
       { ...ACCOUNT, provider: 'imap' },
       new ImapPool(() => Promise.resolve(fakeGmail([message]).client)),
       unfiltered,
+      noIndex,
     );
     await expect(provider.findGmailMessage('1790000000000000002')).rejects.toThrow(
       'Account "personal" is not a Gmail account.',
@@ -181,6 +189,7 @@ describe('ImapMailProvider on Gmail', () => {
       ACCOUNT,
       new ImapPool(() => Promise.resolve(fake.client)),
       unfiltered,
+      noIndex,
     );
     await provider.search('', 0, 20);
     await provider.getMessage(

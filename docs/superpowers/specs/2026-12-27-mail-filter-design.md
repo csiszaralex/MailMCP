@@ -65,12 +65,12 @@ A nehéz rész a keresés: a levelezőszerver nem ismeri a `*` jelet, és a Gmai
 | # | Döntés | Indok |
 | --- | --- | --- |
 | D101 | Jegyzék csak szűrőhöz készül, mappánként. Levelenként: UID, egy szám arról, hogy a feladó, címzett, tárgy és melléklet feltételek közül melyik igaz, és dátumfeltételnél az érkezési idő. Az a levél, amelyet címkétől és dátumtól függetlenül kizár a szűrő, nem kap sort. Mappánként: `UIDVALIDITY` és hogy meddig jutott | Ezek egy levélnél nem változnak, ezért elég egyszer megnézni őket. Cím, tárgy, szöveg nem kerül a lemezre |
-| D102 | A címke mindig friss: a szerver a címkék listáján feloldja a mintát, és az „Összes levél” mappában minden illő címkéhez lekéri a levelek UID-jait. A többi Gmail mappában (kuka, spam, piszkozatok) a levelek címkéit kéri le. Más szervernél a mappa neve az egész mappára dönt. A dátumfeltétel a tárolt érkezési időből és a mostani időből számolódik | A címke és a „hány napos” változik, ezért nem tárolható |
+| D102 | A címke mindig friss: a szerver a címkék listáján feloldja a mintát, és az „Összes levél” mappában minden illő címkéhez lekéri a levelek UID-jait. A többi Gmail mappában (kuka, spam, piszkozatok) a levelek címkéit kéri le, és az „Összes levél” mappában is, ha egy címke neve a keresésben nem egyértelmű (idézőjel, szimbólum, emoji, vagy egy másik címke csak írásjelben, ékezetben tér el tőle). Más szervernél a mappa neve az egész mappára dönt. A dátumfeltétel a tárolt érkezési időből és a mostani időből számolódik | A címke és a „hány napos” változik, ezért nem tárolható |
 | D103 | Keresésnél a szerver a találatokat elmetszi az átengedett UID-ok halmazával, és csak ez után számol, lapoz és tölt le. Megmutatás előtt minden levelet a friss adatain újra ellenőriz. Ha ez eltér, a keresést egyszer elölről futtatja, és ha az is eltér, hibát ad. A piszkozatok listája jegyzék nélkül, a friss adatokon dől el, és szintén a szűrés után számol | A darabszám és a lapozás semmit sem árul el a rejtett találatokról |
 | D104 | A legnagyobb mappa (Gmailnél az „Összes levél”, máshol az INBOX) jegyzéke a szűrő mentésekor és induláskor a háttérben készül, a többié az első használatkor. 500 levelenként halad, és közben elengedi a mappazárat. Egy fiókon egyszerre egy készül. Minden keresés előbb az új leveleket veszi fel | Más hívás legfeljebb egy adagnyit vár |
-| D105 | A keresés legfeljebb 5 másodpercet vár a jegyzékre, utána `filter_preparing` a válasz, a készültség százalékával. Félkész jegyzékből nem ad találatot | A hiányos lista azt sugallná, hogy nincs több levél |
+| D105 | A keresés legfeljebb 5 másodpercet vár a jegyzékre, utána `filter_preparing` a válasz, a készültség százalékával. Félkész jegyzékből nem ad találatot. Ha a jegyzék készítése hibára fut, a keresés azt a hibát adja vissza | A hiányos lista azt sugallná, hogy nincs több levél |
 | D106 | A jegyzék újraépül, ha a szűrő, a fiók szervere vagy felhasználóneve, a mappa `UIDVALIDITY`-je vagy az összehasonlítás szabálya (kódbeli verziószám) változik. A szűrő törlésekor a jegyzéke törlődik | |
-| D107 | A jegyzék külön fájl a `MAILMCP_DATA_DIR`-ben: `filter-index.sqlite`. A mentésbe nem kerül. Ha sérült vagy más verziójú, a szerver törli és újraépíti; ha nem írható, a szűrt fiók keresése hibát ad, a szerver többi része fut | Bármikor újraépíthető, ezért nem kell menteni és migrálni sem |
+| D107 | A jegyzék külön fájl a `MAILMCP_DATA_DIR`-ben: `filter-index.sqlite`. A mappa neve, a szerver és a szabály csak kivonatként van benne. A mentésbe nem kerül. Ha sérült vagy más verziójú, a szerver törli és újraépíti; ha nem írható, a szűrt fiók keresése hibát ad, a szerver többi része fut | Bármikor újraépíthető, ezért nem kell menteni és migrálni sem |
 
 ### Hiba esetén zárva
 
@@ -114,6 +114,7 @@ Több fiókos keresésnél ezek a fiók hibájaként jönnek, a többi fiók tal
 - Ha a tulajdonos átnevez egy címkét, és a régi néven újat hoz létre, a szerver nem veszi észre.
 - Más szervernél (nem Gmail) a mappára épülő szűrő a levél mindenkori mappáját nézi: egy rejtett mappából a kukába tett levél a kukában látszik, ha azt a szűrő nem rejti.
 - Ha az AI egy levelet olyan helyre tesz, ahol a szűrő már elrejti, vissza sem tudja hozni. A művelet válasza erre figyelmeztet.
+- Szűrőben csak olyan Gmail-címkét érdemes használni, amelyik látszik az IMAP-ban. A többit a szerver nem látja a címkék listáján: pontos névvel a szűrő hibásnak számít, mintával pedig a keresés hibát adhat, vagy a darabszámba egy rejtett levél is bekerülhet.
 
 ## Tesztek
 
@@ -140,3 +141,7 @@ A tulajdonos Gmail-fiókján, 2026-12-27-én, helyi gépről, csak olvasva, eldo
 | A Gmail fejléckeresése nem illik részletre | egy levél `Message-ID`-je egészben 1 találat, a domainje és egy belső darabja 0 |
 | A Gmail tud `CONDSTORE`-t, `QRESYNC`-et nem | a kapcsolat képességei |
 | 47 121 UID egy SQLite táblában 472 KiB | próbaadat, `node:sqlite` |
+| A jegyzék 47 123 levélre kb. egy perc alatt készül el | két szabály egymás után: címzett szerint 68,8 s, címke, tárgy és dátum szerint 50,6 s; a folyamat memóriája közben legfeljebb 15 MiB-tal nőtt |
+| Egy szűrt keresés 0,2-1 s | négy keresés, 20-as oldal: címzett szerinti szabállyal 203-423 ms, címkeszabállyal 495-964 ms, szűrő nélkül 94-263 ms |
+| A jegyzék ugyanazt engedi át, mint a friss ellenőrzés | a legújabb 12 000 levélen mindkét szabálynál 0 eltérés |
+| Több címke egy keresésben ugyanazt adja, mint külön | a 47 saját címke 20-as csoportokban `OR`-ral, és egy vegyes csoport rendszercímkékkel: mind pontos, legfeljebb 194 ms |
