@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Clock } from '../auth/tokens.js';
+import type { Undo } from './level-changes.js';
 import type { Flash } from './pages/layout.js';
 
 /**
@@ -15,8 +16,9 @@ const ID_BYTES = 32;
 export interface Session {
   /** Shown on the next page, once. */
   flash: Flash | null;
-  /** Always null until the pages that need them give them a type. */
-  undo: null;
+  /** The last level change, if it can still be undone: one at a time. */
+  undo: Undo | null;
+  /** Always null until the page that needs it gives it a type. */
   held: null;
 }
 

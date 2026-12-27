@@ -126,6 +126,8 @@ if (admin !== undefined) {
       adminUrl: admin.url,
       credentials: credentialsFor('admin'),
       clock: Date.now,
+      registry,
+      tokens,
       behindProxy,
       remoteAddress,
       log: stderrAdminLogger,

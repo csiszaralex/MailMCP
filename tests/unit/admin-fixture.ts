@@ -60,6 +60,8 @@ export function createAdminTest(adminUrl: URL = ADMIN_URL, behindProxy = false):
     adminUrl,
     credentials,
     clock: main.now,
+    registry: main.registry,
+    tokens: main.tokens,
     behindProxy,
     remoteAddress: () => ip,
     log: (record) => {
