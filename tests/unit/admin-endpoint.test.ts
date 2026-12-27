@@ -128,13 +128,21 @@ const addAccount = (id: string): string => {
   return result.value;
 };
 
+/** What a page sends for the filters nobody touched. */
+const KEPT: Form = { 'filter-a': 'keep', 'filter-b': 'keep' };
 const NEW: Form = { name: 'Munka', slug: 'munka', 'access-a': 'send', 'access-b': 'none' };
 
 describe('the new endpoint page', () => {
   it('starts empty, with no access and no revision', async () => {
     const page = await get('/endpoints/new');
 
-    expect(formOf(page)).toEqual({ name: '', slug: '', 'access-a': 'none', 'access-b': 'none' });
+    expect(formOf(page)).toEqual({
+      name: '',
+      slug: '',
+      'access-a': 'none',
+      'access-b': 'none',
+      ...KEPT,
+    });
     expect(readOnly(page)).toBe(false);
     expect(page).toContain(t.slugNewHint);
     expect(page).toContain(`>${PUBLIC_URL.origin}/mcp/</span`);
@@ -183,7 +191,7 @@ describe('the new endpoint page', () => {
       const page = await refused('/endpoints/new', { ...NEW, slug });
       expect(errorOf(page, 'slug')).toBe(text);
       expect(problem(page)).toBe(text);
-      expect(formOf(page)).toEqual({ ...NEW, slug });
+      expect(formOf(page)).toEqual({ ...NEW, ...KEPT, slug });
       expect(page).toMatch(/<form[^>]*\sdata-unsaved/);
     }
     const nameless = await refused('/endpoints/new', { ...NEW, name: ' ' });
@@ -203,7 +211,7 @@ describe('the new endpoint page', () => {
     const page = await refused('/endpoints/new', { ...NEW, 'access-b': level });
 
     expect(problem(page)).toBe(t.chooseLevel);
-    expect(formOf(page)).toEqual(NEW);
+    expect(formOf(page)).toEqual({ ...NEW, ...KEPT });
     expect(bySlug('munka')).toBeUndefined();
   });
 
@@ -231,6 +239,7 @@ describe('editing an endpoint', () => {
       slug: 'a',
       'access-a': 'send',
       'access-b': 'none',
+      ...KEPT,
     });
     expect(slugInput(page)).toContain('data-was="a"');
     expect(readOnly(page)).toBe(false);

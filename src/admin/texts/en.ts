@@ -1,5 +1,6 @@
 import { DISPLAY_NAME_MAX_CHARS, NAME_MAX_CHARS } from '../../config/names.js';
 import { DESCRIPTION_MAX_CHARS } from '../../config/schema.js';
+import { MAX_DAYS, MAX_VALUE_LENGTH } from '../../filter/rule.js';
 import type { hu } from './hu.js';
 
 const list = (xs: readonly string[]): string =>
@@ -153,6 +154,9 @@ export const en: typeof hu = {
   stStale: 'changed since the last test',
   stAsk: 'asks before sending',
   stLimit: (level) => `At most ${level}`,
+  stFilter: 'with a filter',
+  stNoFilter: 'no filter',
+  stBadFilter: 'the filter cannot be read',
   stNoPurpose: 'no purpose given',
   testOk: (when) => `Reading and sending both work. Tested ${when}.`,
   testNever: 'Not tested yet.',
@@ -215,6 +219,7 @@ export const en: typeof hu = {
   reach: 'Accounts it can reach',
   heldNote: (account, level) =>
     `The limit of ${account} allows only ${level} for now. Raise the limit and this setting takes effect.`,
+  accountFilterNote: "The account's own filter applies too.",
   chooseLevel: 'Choose what this endpoint may do with each account.',
   create: 'Create endpoint',
   appliesTo: (clients) => `After saving it applies to ${list(clients)} at once.`,
@@ -232,6 +237,141 @@ export const en: typeof hu = {
   delEndpointNoOut: 'No client is signed in.',
   delEndpointFinal: 'The accounts stay. Deleting cannot be undone.',
 
+  filter: 'Mail filter',
+  filterAdd: 'Add filter',
+  filterEdit: 'Edit filter',
+  filterAccountLead: 'Applies on every endpoint, /mcp too. An endpoint can narrow it further.',
+  filterAiReads: 'The AI reads what you write here.',
+  filterReady: 'The filter is ready.',
+  filterPreparing: (percent) =>
+    `The filter is being prepared (${String(percent)}%). Until then searching does not work on this account.`,
+  filterFailed:
+    'The filter could not be prepared, so searching does not work on this account. The server will try again.',
+  filterUnreadable:
+    'The saved filter cannot be read, so this account cannot be reached here now. Write it again.',
+  filterRewrite: 'Rewrite filter',
+  filterKept: 'The filter stays, and applies again once you give access.',
+  filterNoJs: 'Editing the filter needs JavaScript.',
+  filterNoPreview:
+    'The summary cannot be updated now. The server checks the filter when you save, too.',
+  filterOf: (endpoint, account) => `Filter of ${endpoint} on ${account}`,
+  filterOfAccount: (account) => `Own filter of ${account}`,
+  show: 'Show only what matches',
+  hide: 'Hide what matches',
+  filterStar:
+    '* stands for any number of characters: *@example.com is every address of the domain.',
+  filterValues:
+    'Separate several values with commas: one that fits is enough, and with a “not” relation none may fit.',
+  filterAddress: 'For senders and recipients only the email address counts, not the name.',
+  filterImap: 'Only a label that the Gmail settings show in IMAP can be used.',
+  filterDrafts:
+    'A draft written on this endpoint stays visible here, whatever the filter says. Another endpoint sees it only if the filters let it through there.',
+  filterDraftsAccount:
+    'Whatever the filter says, a draft stays visible on the endpoint where it was written. Another endpoint sees it only if the filters let it through there.',
+  addCondition: 'Condition',
+  addGroup: 'Group',
+  addConditionAria: 'Add condition',
+  addGroupAria: 'Add group',
+  removeCondition: 'Remove condition',
+  removeGroup: 'Remove group',
+  joinAria: 'Between the lines',
+  summary: 'In one sentence',
+  preset: 'Hide the last 7 days, because of sign-in codes',
+  fieldAria: 'What to look at',
+  relAria: 'Relation',
+  valueAria: 'Value',
+  daysAria: 'Number of days',
+  days: 'days',
+  fields: {
+    from: 'From',
+    to: 'To or Cc',
+    subject: 'Subject',
+    attach: 'Attachment',
+    date: 'Date',
+  },
+  labelName: { gmail: 'Label', server: 'Folder' },
+  rels: {
+    is: 'is',
+    isnot: 'is not',
+    has: 'contains',
+    hasnot: 'does not contain',
+    yes: 'has one',
+    no: 'has none',
+    older: 'older than',
+    newer: 'newer than',
+  },
+  placeholders: {
+    from: 'ann@example.com, *@example.com',
+    to: 'me@example.com, *@example.com',
+    subject: 'invoice, receipt',
+    label: 'Invoices, Work/Clients',
+  },
+  pickLabel: 'Choose from the list',
+  missingName: 'Missing',
+  noList: 'The list cannot be fetched now, so type the exact name.',
+  gone: (noun) =>
+    `This ${noun} no longer exists. Until you fix this, the mail of the account cannot be reached here.`,
+  noMatch: (noun) => `No ${noun} matches this now.`,
+  nearlyAll:
+    'This hides almost every mail: it is enough if one of the negative conditions is true. You probably mean “and” between them.',
+  words: {
+    and: 'and',
+    or: 'or',
+    missing: '?',
+    quote: (x) => `“${x}”`,
+    from: {
+      has: (x) => `the sender’s address contains ${x}`,
+      hasnot: (x) => `the sender’s address does not contain ${x}`,
+      is: (x) => `from ${x}`,
+      isnot: (x) => `not from ${x}`,
+    },
+    to: {
+      has: (x) => `a to/cc address contains ${x}`,
+      hasnot: (x) => `no to/cc address contains ${x}`,
+      is: (x) => `to/cc ${x}`,
+      isnot: (x) => `not to/cc ${x}`,
+    },
+    subject: {
+      has: (x) => `the subject contains ${x}`,
+      hasnot: (x) => `the subject does not contain ${x}`,
+      is: (x) => `the subject is ${x}`,
+      isnot: (x) => `the subject is not ${x}`,
+    },
+    labels: {
+      gmail: {
+        has: (x) => `a label contains ${x}`,
+        hasnot: (x) => `no label contains ${x}`,
+        is: (x) => `labelled ${x}`,
+        isnot: (x) => `not labelled ${x}`,
+      },
+      server: {
+        has: (x) => `the folder name contains ${x}`,
+        hasnot: (x) => `the folder name does not contain ${x}`,
+        is: (x) => `in the folder ${x}`,
+        isnot: (x) => `not in the folder ${x}`,
+      },
+    },
+    noun: { gmail: 'label', server: 'folder' },
+    attach: { yes: 'has an attachment', no: 'has no attachment' },
+    date: {
+      older: (days) => `older than ${days} ${days === '1' ? 'day' : 'days'}`,
+      newer: (days) => `newer than ${days} ${days === '1' ? 'day' : 'days'}`,
+    },
+    showOnly: (show) => `Only this is visible: ${show}.`,
+    hideOnly: (hide) => `Everything is visible except: ${hide}.`,
+    both: (show, hide) => `Only this is visible: ${show}. Hidden even then: ${hide}.`,
+    neither: 'Every mail is visible.',
+  },
+  eAddrList: 'Enter an address, or remove this line.',
+  eAddrOdd: (x) => `“${x}” is not a full address. Put a * where anything may stand.`,
+  eAddrDomain: (domain) => `For every address of the domain write this: *@${domain}`,
+  eOnlyStar: 'A * alone fits everything. Write something next to it, or remove this line.',
+  eTextList: 'Enter a value, or remove this line.',
+  eDays: `Enter a number of days from 1 to ${String(MAX_DAYS)}.`,
+  eLong: `This is too long, ${String(MAX_VALUE_LENGTH)} characters at most.`,
+  eMany: (most) => `At most ${String(most)} conditions fit here.`,
+  eBroken: 'The filter arrived damaged. The saved one is shown.',
+
   errors: {
     invalid: {
       name,
@@ -245,6 +385,7 @@ export const en: typeof hu = {
       description: `Keep the purpose on one line, ${String(DESCRIPTION_MAX_CHARS)} characters at most.`,
       signature: 'This signature cannot be saved.',
       limit: 'Choose a limit.',
+      filter: 'This filter cannot be saved as it is.',
       slug: `The end of the URL takes lowercase letters, digits and dashes, ${String(NAME_MAX_CHARS)} at most.`,
       key: 'This does not exist any more. It may have been deleted.',
       endpointKey: 'This endpoint does not exist any more. It may have been deleted.',

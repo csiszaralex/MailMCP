@@ -1,8 +1,10 @@
-import type { Endpoint, Snapshot } from '../../config/snapshot.js';
+import { filterOf, type Endpoint, type Snapshot } from '../../config/snapshot.js';
 import { html, type SafeHtml } from '../../html.js';
 import type { AccountRow } from '../../store/config-store.js';
 import type { GrantRow } from '../../store/grant-store.js';
 import { LEVELS, movedByLimit, rankOf, signedIn } from '../level-changes.js';
+import { filterField } from './endpoint.js';
+import { filterMark, storedSentence } from './filter.js';
 import { accountsClass, icon, layout, type PageContext } from './layout.js';
 import { clientList, copyButton, reachBar } from './parts.js';
 
@@ -135,6 +137,25 @@ export function overviewPage(ctx: PageContext, view: OverviewView): string {
     </td>`;
   };
 
+  /** What is filtered of an account on an endpoint, and where: its own filters lead to its page. */
+  const mark = (endpoint: Endpoint, account: AccountRow): SafeHtml | false => {
+    const { key, name, filter } = account;
+    const gmail = account.provider === 'gmail';
+    const own = storedSentence(t, gmail, endpoint.ownFilters.get(key));
+    const ofAccount = storedSentence(t, gmail, filter);
+    const says: string[] = [];
+    if (own !== undefined) says.push(`${t.filterOf(endpoint.name, name)}: ${own}`);
+    if (ofAccount !== undefined) says.push(`${t.filterOfAccount(name)}: ${ofAccount}`);
+    return filterMark({
+      filter: filterOf(endpoint.filters, key),
+      href:
+        own === undefined
+          ? `/accounts/${enc(key)}#filter`
+          : `/endpoints/${enc(endpoint.key)}#${filterField(key)}`,
+      says,
+    });
+  };
+
   const accessCell = (endpoint: Endpoint, account: AccountRow, first: boolean): SafeHtml => {
     const own = rankOf(endpoint.own.get(account.key) ?? null);
     const limit = rankOf(account.limit);
@@ -170,7 +191,7 @@ export function overviewPage(ctx: PageContext, view: OverviewView): string {
         ...(names.length > 0 && { note: t.live(names) }),
       })}
       <div class="under">
-        ${
+        ${own > 0 && mark(endpoint, account)}${
           first &&
           endpoint.accounts.length === 0 &&
           html`<span class="nothing ${accounts.length > 1 && 'wide'}">${t.reachesNothing}</span>`
@@ -220,6 +241,7 @@ export function overviewPage(ctx: PageContext, view: OverviewView): string {
               >${t.everythingAria(account.name, word(limit))}</span
             ></span
           >
+          <div class="under">${mark(endpoint, account)}</div>
         </td>`;
       });
       return row(endpoint, t.everything, cells, {

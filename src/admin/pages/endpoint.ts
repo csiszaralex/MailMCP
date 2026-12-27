@@ -1,13 +1,16 @@
 import { DISPLAY_NAME_MAX_CHARS } from '../../config/names.js';
-import type { EndpointInput } from '../../config/registry.js';
+import type { EndpointInput, FilterInput } from '../../config/registry.js';
 import { BUILT_IN_ENDPOINT_KEY, type Endpoint, type Snapshot } from '../../config/snapshot.js';
 import type { AccessLevel } from '../../config/types.js';
+import type { IndexState } from '../../filter/index-builder.js';
 import { html, type SafeHtml } from '../../html.js';
 import type { Fields } from '../../http/form-body.js';
 import type { AccountRow } from '../../store/config-store.js';
 import type { GrantRow } from '../../store/grant-store.js';
+import { filterInput, KEEP } from '../filter-form.js';
 import { LEVELS, parseLevel, rankOf, signedIn } from '../level-changes.js';
 import type { Texts } from '../texts/index.js';
+import { filterEditor, filterParts, storedSentence } from './filter.js';
 import { icon, layout, type PageContext } from './layout.js';
 import {
   clientList,
@@ -24,18 +27,30 @@ import {
   textField,
 } from './parts.js';
 
+/** The form field of the endpoint's own filter for an account, and its name in `errors`. */
+export const filterField = (accountKey: string): string => `filter-${accountKey}`;
+
 /**
  * The form as it was sent. An account without a field gets no access, unless the endpoint has a
  * level for it: that one must not be lost unseen. `badLevel` says that this or an unknown value
- * came; the stored level stands in for it then.
+ * came; the stored level stands in for it then. `typedFilters` has the text of every filter that was
+ * sent, and `badFilters` the accounts whose one cannot be saved.
  */
 export function readEndpoint(
   form: Fields,
   accounts: readonly AccountRow[],
   saved: Endpoint | undefined,
-): { input: EndpointInput; badLevel: boolean } {
+): {
+  input: EndpointInput;
+  badLevel: boolean;
+  typedFilters: Map<string, string>;
+  badFilters: string[];
+} {
   const access = new Map<string, AccessLevel>();
   let badLevel = false;
+  const filters = new Map<string, FilterInput>();
+  const typedFilters = new Map<string, string>();
+  const badFilters: string[] = [];
   // Only the accounts there are, so a field of any other key is ignored.
   for (const { key } of accounts) {
     const stored = saved?.own.get(key) ?? null;
@@ -46,21 +61,32 @@ export function readEndpoint(
       level = stored;
     }
     if (level !== null) access.set(key, level);
+
+    // Whatever the level is: without access the filter waits for the next one (D95).
+    const typed = form[filterField(key)];
+    if (typed === undefined) continue;
+    typedFilters.set(key, typed);
+    const filter = filterInput(typed);
+    if (filter === undefined) badFilters.push(key);
+    else filters.set(key, filter);
   }
-  // Not on the form yet, so every stored filter stays.
-  const filters = new Map<string, never>();
-  return { input: { name: form.name ?? '', slug: form.slug ?? '', access, filters }, badLevel };
+  const input = { name: form.name ?? '', slug: form.slug ?? '', access, filters };
+  return { input, badLevel, typedFilters, badFilters };
 }
 
 export interface EndpointView {
   /** The endpoint as it is stored; undefined for a new one. */
   saved: Endpoint | undefined;
   values: EndpointInput;
+  /** The filters as they were sent, by account key; a missing one stays as it is stored. */
+  typedFilters?: ReadonlyMap<string, string>;
+  /** How far the index of its own filters is, by account key. */
+  filterStates: ReadonlyMap<string, IndexState>;
   /** The version of the endpoint the values were made from; undefined for a new one. */
   revision: string | undefined;
   /** The values are from a form that was not saved. */
   unsaved?: boolean;
-  /** Texts by form field, 'access' for the levels, or 'key' for the endpoint as a whole. */
+  /** Texts by form field, filterField included, 'access' for the levels, or 'key' for the endpoint as a whole. */
   errors?: Readonly<Record<string, string>>;
   snapshot: Snapshot;
   /** The sign-ins of the stored endpoint. */
@@ -70,7 +96,7 @@ export interface EndpointView {
 
 export function endpointPage(ctx: PageContext, view: EndpointView): string {
   const { t } = ctx;
-  const { saved, values, revision, unsaved = false, errors = {}, snapshot, grants } = view;
+  const { saved, values, revision, unsaved = false, errors = {}, grants } = view;
   const clients = signedIn(grants);
   const path =
     saved === undefined ? '/endpoints/new' : `/endpoints/${encodeURIComponent(saved.key)}`;
@@ -92,7 +118,7 @@ export function endpointPage(ctx: PageContext, view: EndpointView): string {
       </section>
       <section>
         <h2>${t.reach}</h2>
-        ${grantRows(t, snapshot.accounts, values.access)}
+        ${grantRows(t, view)}
       </section>
       ${formBar(
         t,
@@ -100,7 +126,7 @@ export function endpointPage(ctx: PageContext, view: EndpointView): string {
         html`<span data-part="applies">${clients.length > 0 && t.appliesTo(clients)}</span>`,
       )}
     </form>
-    ${leaveDialog(t)}`;
+    ${filterParts(t)}${leaveDialog(t)}`;
 
   const title = saved === undefined ? t.newEndpoint : saved.name;
   return layout(
@@ -151,8 +177,7 @@ function slugField(t: Texts, view: EndpointView, locked: boolean): SafeHtml {
 /** The endpoint's own level for every account; site.js redraws the bar and the note of a row. */
 function grantRows(
   t: Texts,
-  accounts: readonly AccountRow[],
-  access: ReadonlyMap<string, AccessLevel>,
+  { saved, values, typedFilters, filterStates, snapshot: { accounts } }: EndpointView,
 ): SafeHtml {
   if (accounts.length === 0) {
     return html`<p>${t.emptyText}</p>
@@ -160,8 +185,10 @@ function grantRows(
   }
   return html`<div class="grants">
     ${accounts.map((account) => {
-      const own = rankOf(access.get(account.key) ?? null);
+      const own = rankOf(values.access.get(account.key) ?? null);
       const limit = rankOf(account.limit);
+      const gmail = account.provider === 'gmail';
+      const ofAccount = storedSentence(t, gmail, account.filter);
       return html`<div class="grant" data-limit="${limit}">
         <div class="grantname"><b>${account.name}</b><small>${account.address}</small></div>
         ${segments(`access-${account.key}`, {
@@ -173,6 +200,20 @@ function grantRows(
         <p class="held" aria-live="polite" ${own <= limit && html`hidden`}>
           ${t.heldNote(account.name, t.levels[limit] ?? '')}
         </p>
+        <div class="grantfilter">
+          ${filterEditor(t, {
+            name: filterField(account.key),
+            typed: typedFilters?.get(account.key) ?? KEEP,
+            stored: saved?.ownFilters.get(account.key) ?? null,
+            gmail,
+            account: account.key,
+            state: filterStates.get(account.key),
+            drafts: t.filterDrafts,
+          })}${
+            ofAccount !== undefined && html`<p class="hint">${t.accountFilterNote} ${ofAccount}</p>`
+          }
+          <p class="hint kept">${t.filterKept}</p>
+        </div>
       </div>`;
     })}
   </div>`;

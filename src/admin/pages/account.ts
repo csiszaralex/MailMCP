@@ -1,11 +1,13 @@
 import { DISPLAY_NAME_MAX_CHARS } from '../../config/names.js';
 import { DESCRIPTION_MAX_CHARS } from '../../config/schema.js';
 import type { Snapshot } from '../../config/snapshot.js';
+import type { IndexState } from '../../filter/index-builder.js';
 import { html, type SafeHtml } from '../../html.js';
 import type { AccountRow, TestRecord } from '../../store/config-store.js';
 import { gmailWithUser, valuesOf, type AccountValues } from '../account-form.js';
 import { LEVELS, rankOf } from '../level-changes.js';
 import type { Texts } from '../texts/index.js';
+import { filterEditor, filterParts, isUnreadable } from './filter.js';
 import { icon, layout, type PageContext } from './layout.js';
 import {
   confirmDialog,
@@ -39,6 +41,8 @@ export interface AccountView {
   heldId?: string | undefined;
   /** Google sign-in is set up (D76). */
   google: boolean;
+  /** How far the index of the stored filter is; undefined if there is none that can be read. */
+  filterState: IndexState | undefined;
   snapshot: Snapshot;
   /** The clients signed in on /mcp. */
   clients: readonly string[];
@@ -50,7 +54,7 @@ type Part = 'connection' | 'ai' | 'access';
 const PARTS = {
   connection: ['kind', 'auth', 'address', 'user', 'imapHost', 'imapPort', 'smtpHost', 'smtpPort'],
   ai: ['id', 'purpose', 'signature'],
-  access: ['limit', 'ask'],
+  access: ['limit', 'ask', 'filter'],
 } as const satisfies Record<Part, readonly (keyof AccountValues)[]>;
 
 /** The levels a limit can have. */
@@ -73,6 +77,8 @@ export function accountPage(ctx: PageContext, view: AccountView): string {
     // The connection only when there is something to do about it.
     if (stored === undefined || part === 'ai') return true;
     if (PARTS[part].some((field) => errors[field] !== undefined)) return true;
+    // Its button to write the filter again is the only way back to the mail.
+    if (part === 'access' && isUnreadable(saved?.filter)) return true;
     return (
       part === 'connection' &&
       (failed !== undefined ||
@@ -132,10 +138,10 @@ export function accountPage(ctx: PageContext, view: AccountView): string {
         states.connection,
         connectionFields(t, view, stored, errors),
       )}
-      ${section('access', t.accessSection, states.access, accessFields(t, values, errors))}
+      ${section('access', t.accessSection, states.access, accessFields(t, view, errors))}
       ${formBar(t, saveLabel(t, saved, google))}
     </form>
-    ${leaveDialog(t)}`;
+    ${filterParts(t)}${leaveDialog(t)}`;
 
   const title = saved?.name ?? t.addAccount;
   const anyway =
@@ -204,6 +210,8 @@ function stateLines(
   const tested = test === null ? t.stUntested : t.stTested(since(test.at));
   const access = [t.stLimit(t.levels[rankOf(saved.limit)] ?? '')];
   if (saved.limit === 'send' && saved.askBeforeSend) access.push(t.stAsk);
+  if (isUnreadable(saved.filter)) access.push(t.stBadFilter);
+  else access.push(saved.filter === null ? t.stNoFilter : t.stFilter);
   return {
     connection: html`${saved.provider === 'gmail' ? t.gmail : saved.imap.host}, ${saved.address},
       <span class="tested ${failing && 'bad'}" ${pending && html`hidden`}
@@ -363,7 +371,11 @@ function signInMethod(
     }`;
 }
 
-function accessFields(t: Texts, values: AccountValues, errors: Errors): SafeHtml {
+function accessFields(
+  t: Texts,
+  { saved, values, filterState }: AccountView,
+  errors: Errors,
+): SafeHtml {
   return html`<div class="field limitpick">
       <h3>${t.limit}</h3>
       <p class="hint">${t.limitLead}</p>
@@ -380,6 +392,19 @@ function accessFields(t: Texts, values: AccountValues, errors: Errors): SafeHtml
         ><input type="checkbox" name="ask" ${values.ask && html`checked`} /><b>${t.ask}</b></label
       >
       <p class="hint">${t.askHint}</p>
+    </div>
+    <div class="field filterpick">
+      <h3>${t.filter}</h3>
+      <p class="hint">${t.filterAccountLead}</p>
+      ${filterEditor(t, {
+        name: 'filter',
+        typed: values.filter,
+        stored: saved?.filter ?? null,
+        gmail: values.kind === 'gmail',
+        account: saved?.key ?? '',
+        state: filterState,
+        drafts: t.filterDraftsAccount,
+      })}
     </div>`;
 }
 

@@ -15,7 +15,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const CSP =
   "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-const STATIC = ['/site.css', '/site.js', '/google-callback.js', '/favicon.svg'];
+const STATIC = ['/site.css', '/site.js', '/filter.js', '/google-callback.js', '/favicon.svg'];
 
 const open: TestApp[] = [];
 

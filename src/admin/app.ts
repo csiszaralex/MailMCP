@@ -15,6 +15,8 @@ import {
   type Registry,
 } from '../config/registry.js';
 import { effectiveLevel } from '../config/levels.js';
+import type { FilterIndex, IndexState } from '../filter/index-builder.js';
+import { isEmptyRule } from '../filter/rule.js';
 import { GoogleError, sameMailbox, type GoogleSignIn } from '../google/oauth.js';
 import { BUILT_IN_ENDPOINT_KEY, type Endpoint } from '../config/snapshot.js';
 import type { AccessLevel, AuthMethod, CredentialLookup, Secret } from '../config/types.js';
@@ -23,7 +25,7 @@ import { clientIp } from '../http/client-ip.js';
 import type { Fields } from '../http/form-body.js';
 import { errorClass, type HttpErrorLogger } from '../log.js';
 import { testSaved, type ConnectionTester, type TestOutcome } from '../mail/connection-test.js';
-import type { AccountRow } from '../store/config-store.js';
+import type { AccountRow, StoredFilter } from '../store/config-store.js';
 import {
   accountToTest,
   byFormField,
@@ -39,6 +41,7 @@ import {
   type AccountValues,
 } from './account-form.js';
 import { clientName } from './client-names.js';
+import { filterNotes, filterProblem, readFilter } from './filter-form.js';
 import { formLimit, formParser, localPath } from './forms.js';
 import {
   CALLBACK_PATH,
@@ -46,6 +49,7 @@ import {
   type GoogleSignInClient,
   type SignInTarget,
 } from './google-sign-in.js';
+import type { LabelLister } from './labels.js';
 import {
   describeChange,
   levelOf,
@@ -58,7 +62,7 @@ import {
 } from './level-changes.js';
 import type { AdminGoogleRecord, AdminLogger } from './log.js';
 import { accountPage, type AccountView } from './pages/account.js';
-import { endpointPage, readEndpoint, type EndpointView } from './pages/endpoint.js';
+import { endpointPage, filterField, readEndpoint, type EndpointView } from './pages/endpoint.js';
 import { googleCallbackPage } from './pages/google-callback.js';
 import { layout, type Flash, type PageContext } from './pages/layout.js';
 import { overviewPage } from './pages/overview.js';
@@ -81,6 +85,8 @@ export interface AdminDeps {
   credentialFor: CredentialLookup;
   /** Undefined if Google sign-in is not set up (D76): then no page offers it. */
   google: GoogleSignInClient | undefined;
+  filterIndex: Pick<FilterIndex, 'state'>;
+  labelsOf: LabelLister;
   behindProxy: boolean;
   /** The connection's peer address; injected so tests need no real Node server. */
   remoteAddress: (c: Context) => string | undefined;
@@ -109,6 +115,7 @@ const UNDO_TOKEN_BYTES = 16;
 const STATIC_FILES = {
   'site.css': 'text/css; charset=utf-8',
   'site.js': 'text/javascript; charset=utf-8',
+  'filter.js': 'text/javascript; charset=utf-8',
   'google-callback.js': 'text/javascript; charset=utf-8',
   'favicon.svg': 'image/svg+xml',
 } as const;
@@ -185,6 +192,17 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     logChange(`${field}_${verb}`, endpointKey ?? accountKey, [field]);
   };
 
+  /** How far the index of a stored filter is; undefined if there is none that can be read. */
+  const filterStateOf = (
+    accountKey: string,
+    stored: StoredFilter | null | undefined,
+  ): IndexState | undefined => {
+    const account = registry.current().mailAccounts.get(accountKey);
+    const rule = stored?.rule ?? undefined;
+    if (account === undefined || rule === undefined || isEmptyRule(rule)) return undefined;
+    return deps.filterIndex.state(account, rule);
+  };
+
   /** A change made on the overview, which can be undone. `to` is undefined if it was no level. */
   const changeLevel = (
     c: AdminContext,
@@ -222,6 +240,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
       snapshot,
       clients: signedIn(registry.liveGrants(BUILT_IN_ENDPOINT_KEY)),
       google: isGoogleSetUp,
+      filterState: saved === undefined ? undefined : filterStateOf(saved.key, saved.filter),
       now: deps.clock(),
       ...refused,
     };
@@ -418,6 +437,8 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
       const texts = byFormField(
         errorTexts(t, left === undefined ? errors : { ...errors, password: left }),
       );
+      // Which condition is wrong, and why.
+      if (texts.filter !== undefined) texts.filter = filterProblem(t, values.filter);
       if (gone && key === null) texts.password = t.pwForgottenNew;
       else if (gone && left === undefined) texts.password = t.pwForgotten;
       return showAccount(c, key, {
@@ -489,6 +510,12 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
         access: saved?.own ?? new Map(),
         filters: new Map(),
       },
+      filterStates: new Map(
+        [...(saved?.ownFilters ?? [])].flatMap(([account, stored]) => {
+          const state = filterStateOf(account, stored);
+          return state === undefined ? [] : [[account, state] as const];
+        }),
+      ),
       revision: saved === undefined ? undefined : endpointRevision(saved),
       snapshot: registry.current(),
       grants: saved === undefined ? [] : registry.liveGrants(saved.key),
@@ -504,15 +531,29 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     const t = textsOf(c);
     const saved = key === null ? undefined : storedEndpoint(key);
     if (key !== null && saved === undefined) return missing(c);
-    const { input, badLevel } = readEndpoint(form, registry.current().accounts, saved);
+    const { input, badLevel, typedFilters, badFilters } = readEndpoint(
+      form,
+      registry.current().accounts,
+      saved,
+    );
     // Undefined would skip the check, so an edit without a revision is one of no known version.
     const revision = key === null ? undefined : (form.revision ?? '');
     const refuse = (errors: Record<string, string>, values = input): Response =>
-      showEndpoint(c, key, { values, revision, unsaved: true, errors });
+      showEndpoint(c, key, { values, typedFilters, revision, unsaved: true, errors });
 
     // Of an outdated form, saveEndpoint writes nothing and says 'stale', which is what counts then.
     const current = saved === undefined || endpointRevision(saved) === revision;
-    if (badLevel && current) return refuse({ access: t.chooseLevel });
+    if ((badLevel || badFilters.length > 0) && current) {
+      return refuse({
+        ...(badLevel && { access: t.chooseLevel }),
+        ...Object.fromEntries(
+          badFilters.map((account) => [
+            filterField(account),
+            filterProblem(t, typedFilters.get(account)),
+          ]),
+        ),
+      });
+    }
 
     const result = registry.saveEndpoint(key, input, revision);
     if (!result.ok) {
@@ -710,6 +751,40 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
       }
     }
     return c.redirect(back, 303);
+  });
+  /**
+   * For the filter editor, apart from its page, which must not wait for a mail server (D117). It is a
+   * GET that logs in to one, so another site must not be able to start it: a browser says where a
+   * request comes from.
+   */
+  app.get('/accounts/:key/labels', async (c) => {
+    const { origin = adminUrl.origin, 'sec-fetch-site': site = 'same-origin' } = c.req.header();
+    if (origin !== adminUrl.origin || site !== 'same-origin') return c.body(null, 403);
+    const account = registry.current().mailAccounts.get(c.req.param('key'));
+    if (account === undefined) return missing(c);
+    const labels = await deps.labelsOf(account);
+    if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
+    const { connectionKey } = account;
+    if (labels === null) c.var.session.labels.delete(account.key);
+    else c.var.session.labels.set(account.key, { connectionKey, names: labels });
+    return c.json({ labels });
+  });
+  /**
+   * What the page says about a filter that is being typed. The warnings about labels need their names,
+   * which the route above has left in the session.
+   */
+  app.post('/filter/preview', (c) => {
+    const { filter = '{}', account: key = '', kind } = c.var.form;
+    const read = readFilter(filter);
+    if (read.kind !== 'typed') return c.text('The filter is not valid.', 400);
+    const account = registry.current().mailAccounts.get(key);
+    const isGmail = account?.provider === 'gmail';
+    const gmail = kind === undefined ? isGmail : kind === 'gmail';
+    const listed = c.var.session.labels.get(key);
+    // The account form can switch to another kind of server, whose names nobody knows yet.
+    const isCurrent = listed?.connectionKey === account?.connectionKey && gmail === isGmail;
+    const known = isCurrent ? (listed?.names ?? null) : null;
+    return c.json(filterNotes(textsOf(c), gmail, read.draft, known));
   });
   app.post('/accounts/:key/delete', (c) => {
     const key = c.req.param('key');

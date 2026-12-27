@@ -3,11 +3,18 @@ import { bodyLimit } from 'hono/body-limit';
 import { FORM_TYPE, formFields, isForm, type Fields } from '../http/form-body.js';
 
 const MAX_FORM_BYTES = 64 * 1024;
+/** One filter of the greatest size takes up to 180 KB as a form sends it, and a refusal loses it. */
+const MAX_FILTER_FORM_BYTES = 1024 * 1024;
+/** The forms that carry filters, by the start of their paths. */
+const FILTER_FORMS = /^\/(accounts|endpoints|filter)\//;
 
-export const formLimit: MiddlewareHandler = bodyLimit({
-  maxSize: MAX_FORM_BYTES,
-  onError: (c) => c.text('The request is too large.', 413),
-});
+const limitTo = (maxSize: number): MiddlewareHandler =>
+  bodyLimit({ maxSize, onError: (c) => c.text('The request is too large.', 413) });
+const usual = limitTo(MAX_FORM_BYTES);
+const withFilters = limitTo(MAX_FILTER_FORM_BYTES);
+
+export const formLimit: MiddlewareHandler = (c, next) =>
+  (FILTER_FORMS.test(c.req.path) ? withFilters : usual)(c, next);
 
 /** Puts the fields of every POST into c.var.form, each field at most once; {} for a GET. */
 export const formParser: MiddlewareHandler<{ Variables: { form: Fields } }> = async (c, next) => {
