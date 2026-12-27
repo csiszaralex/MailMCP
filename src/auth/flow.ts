@@ -8,6 +8,7 @@ import {
 import * as z from 'zod';
 import { parseJsonText } from '../boundary.js';
 import { isLoopbackHost } from '../config/runtime.js';
+import type { Snapshot } from '../config/snapshot.js';
 import type { AuthEventRecord, AuthLogger } from '../log.js';
 import type { Store } from '../store/store.js';
 import { CimdError, type CimdResolver, redirectUriAllowed } from './cimd.js';
@@ -101,8 +102,10 @@ interface Binding {
   clientId: string;
   redirectUri: string;
   codeChallenge: string;
-  /** The normalized resource, one of the configured resources. */
+  /** The normalized resource of the endpoint. */
   resource: string;
+  /** The endpoint itself: another one may take over the resource later (D62). */
+  endpointKey: string;
   scope: string;
   state: string | undefined;
 }
@@ -113,6 +116,7 @@ const pendingSchema = z.object({
   redirectUri: z.string(),
   codeChallenge: z.string(),
   resource: z.string(),
+  endpointKey: z.string(),
   scope: z.string(),
   state: z.string().optional(),
   expiresAt: z.number(),
@@ -130,9 +134,17 @@ interface IssuedCode {
   redeemed: boolean;
 }
 
+/** What the flow needs to know of an endpoint. */
+interface SignInEndpoint {
+  key: string;
+  /** Display name; null for the built-in /mcp. */
+  name: string | null;
+}
+
 export interface AuthorizationFlowDeps {
   publicUrl: URL;
-  resources: ReadonlySet<string>;
+  /** The endpoint served now at a normalized resource. */
+  endpointFor: (resource: string) => SignInEndpoint | undefined;
   cimd: CimdResolver;
   tokens: TokenService;
   limiter: LoginLimiter;
@@ -141,6 +153,17 @@ export interface AuthorizationFlowDeps {
   totpSecret: Buffer;
   clock: Clock;
   log: AuthLogger;
+}
+
+/** AuthorizationFlowDeps.endpointFor on the snapshot that is current at each call. */
+export function endpointLookup(
+  current: () => Snapshot,
+): (resource: string) => SignInEndpoint | undefined {
+  return (resource) => {
+    const endpoint = current().byResource.get(resource);
+    if (endpoint === undefined) return undefined;
+    return { key: endpoint.key, name: endpoint.slug === null ? null : endpoint.name };
+  };
 }
 
 /** Only the supported scopes of a space separated scope parameter, each once. */
@@ -160,13 +183,14 @@ function withParams(redirectUri: string, params: Record<string, string | undefin
   return url.href;
 }
 
-/** What the login page shows; recomputed from the binding, so the form need not carry it. */
-function viewFor(binding: Binding): LoginView {
+/** What the login page shows; recomputed every time, so the form need not carry it. */
+function viewFor(binding: Binding, endpoint: SignInEndpoint): LoginView {
   const redirect = new URL(binding.redirectUri);
   return {
     clientHost: new URL(binding.clientId).host,
     redirectHost: redirect.host,
     redirectOrigin: redirect.origin,
+    endpointName: endpoint.name,
     resource: binding.resource,
     loopbackRedirect: isLoopbackHost(redirect.hostname),
     error: undefined,
@@ -273,7 +297,8 @@ export class AuthorizationFlow {
       return fail('invalid_target', 'The resource parameter is required.', 'resource missing');
     }
     const resource = normalizeResource(params.resource);
-    if (!this.deps.resources.has(resource)) {
+    const endpoint = this.deps.endpointFor(resource);
+    if (endpoint === undefined) {
       return fail('invalid_target', 'The resource is not served here.', 'resource unknown');
     }
 
@@ -282,6 +307,7 @@ export class AuthorizationFlow {
       redirectUri,
       codeChallenge: challenge,
       resource,
+      endpointKey: endpoint.key,
       scope: supportedScope(params.scope),
       state: params.state,
     };
@@ -289,10 +315,13 @@ export class AuthorizationFlow {
       binding,
       expiresAt: this.deps.clock() + PENDING_REQUEST_TTL_MS,
     });
-    return { kind: 'login', requestId, view: viewFor(binding) };
+    return { kind: 'login', requestId, view: viewFor(binding, endpoint) };
   }
 
-  /** POST /authorize: checks the limiter, then the password (always) and the TOTP code. */
+  /**
+   * POST /authorize: checks that the endpoint is still the one the form was opened for (D62), then
+   * the limiter, then the password and the TOTP code, always both.
+   */
   complete(input: {
     requestId: string;
     password: string;
@@ -304,6 +333,11 @@ export class AuthorizationFlow {
     if (opened === undefined) return { kind: 'error_page', message: UNKNOWN_REQUEST };
     const { request, nonce } = opened;
     const { binding } = request;
+    const endpoint = this.servedEndpoint(binding);
+    if (endpoint === undefined) {
+      this.event('endpoint_gone', binding, input.ip, 'sign-in refused');
+      return { kind: 'error_page', message: UNKNOWN_REQUEST };
+    }
 
     const decision = this.deps.limiter.check(input.ip);
     if (!decision.allowed) {
@@ -323,7 +357,7 @@ export class AuthorizationFlow {
       return {
         kind: 'login',
         requestId: input.requestId,
-        view: { ...viewFor(binding), error: LOGIN_FAILED },
+        view: { ...viewFor(binding, endpoint), error: LOGIN_FAILED },
       };
     }
 
@@ -350,7 +384,8 @@ export class AuthorizationFlow {
 
   /**
    * The authorization_code grant (D32). A failed check leaves the code redeemable, so a wrong
-   * guess cannot spend the legitimate client's code; a second redemption revokes the grant.
+   * guess cannot spend the legitimate client's code; a second redemption revokes the grant, and so
+   * does one after the endpoint was removed, moved or replaced (D62).
    */
   redeem(params: RedeemParams, ip: string): TokenResponse {
     this.prune();
@@ -383,9 +418,20 @@ export class AuthorizationFlow {
       pkceMatches(verifier, binding.codeChallenge) &&
       (params.resource === undefined || normalizeResource(params.resource) === binding.resource);
     if (!valid) throw new TokenGrantError('invalid_grant', INVALID_CODE);
+    if (this.servedEndpoint(binding) === undefined) {
+      this.deps.tokens.revokeGrant(issued.grantId);
+      this.event('endpoint_gone', binding, ip, 'code refused');
+      throw new TokenGrantError('invalid_grant', INVALID_CODE);
+    }
 
     issued.redeemed = true;
     return this.deps.tokens.issue(issued.grantId, ip);
+  }
+
+  /** The endpoint the binding was made for, or undefined if it is not served at its resource now. */
+  private servedEndpoint(binding: Binding): SignInEndpoint | undefined {
+    const endpoint = this.deps.endpointFor(binding.resource);
+    return endpoint?.key === binding.endpointKey ? endpoint : undefined;
   }
 
   /** base64url of iv (12 bytes), GCM tag (16 bytes) and the encrypted JSON of the request. */

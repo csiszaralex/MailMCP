@@ -2,24 +2,22 @@ import { describe, expect, it } from 'vitest';
 import {
   SUPPORTED_SCOPES,
   authorizationServerMetadata,
+  endpointPath,
+  MCP_PATH,
   normalizeResource,
-  resourceUrls,
+  resourceUrl,
 } from '../../src/auth/resources.js';
 
-describe('resourceUrls', () => {
-  it('maps the aggregate and every account path to a resource on the public origin', () => {
-    const urls = resourceUrls(new URL('http://127.0.0.1:8787'), ['a']);
-    expect([...urls]).toEqual([
-      ['/mcp', 'http://127.0.0.1:8787/mcp'],
-      ['/mcp/a', 'http://127.0.0.1:8787/mcp/a'],
-    ]);
+describe('resourceUrl', () => {
+  it('puts the endpoint path on the public origin', () => {
+    const local = new URL('http://127.0.0.1:8787');
+    expect(resourceUrl(local, MCP_PATH)).toBe('http://127.0.0.1:8787/mcp');
+    expect(resourceUrl(local, endpointPath('a'))).toBe('http://127.0.0.1:8787/mcp/a');
   });
 
   it('uses the public origin even when the URL object carries a trailing slash path', () => {
-    const urls = resourceUrls(new URL('https://mail.example/'), ['work', 'home']);
-    expect(urls.get('/mcp')).toBe('https://mail.example/mcp');
-    expect(urls.get('/mcp/work')).toBe('https://mail.example/mcp/work');
-    expect(urls.get('/mcp/home')).toBe('https://mail.example/mcp/home');
+    const publicUrl = new URL('https://mail.example/');
+    expect(resourceUrl(publicUrl, endpointPath('work'))).toBe('https://mail.example/mcp/work');
   });
 });
 

@@ -1,19 +1,25 @@
+import { randomBytes } from 'node:crypto';
 import type { Hono } from 'hono';
 import { CimdResolver } from '../../src/auth/cimd.js';
-import { AuthorizationFlow } from '../../src/auth/flow.js';
+import { AuthorizationFlow, endpointLookup } from '../../src/auth/flow.js';
 import { LoginLimiter } from '../../src/auth/limiter.js';
 import { hashPassword, parsePasswordHash } from '../../src/auth/password.js';
-import { resourceUrls } from '../../src/auth/resources.js';
 import { TokenService } from '../../src/auth/tokens.js';
+import { Registry } from '../../src/config/registry.js';
+import type { Snapshot } from '../../src/config/snapshot.js';
 import type { Account } from '../../src/config/types.js';
 import { createApp } from '../../src/http/app.js';
 import type { HttpErrorRecord } from '../../src/log.js';
 import type { MailProvider } from '../../src/mail/types.js';
 import type { ToolDeps } from '../../src/server.js';
+import { ConfigStore } from '../../src/store/config-store.js';
+import { DATA_KEY_BYTES, SecretBox } from '../../src/store/secret-box.js';
 import { Store } from '../../src/store/store.js';
 import { accountNamed } from './account-fixture.js';
+import { accountRow, endpointRow } from './config-row-fixture.js';
+import { openVersion2 } from './store-fixture.js';
 
-/** The app under test: createApp with the real auth modules on an in-memory store. */
+/** The app under test: createApp with the real auth modules and registry on an in-memory database. */
 
 export const PUBLIC_URL = new URL('http://127.0.0.1:8787');
 /** In-process requests carry no Host header (the Node server adds it on the wire). */
@@ -37,19 +43,21 @@ const CLAUDE_CODE_DOC = {
   token_endpoint_auth_method: 'none',
 };
 
-export const ACCOUNTS: readonly Account[] = [accountNamed('a'), accountNamed('b')];
+const ACCOUNTS: readonly Account[] = [accountNamed('a'), accountNamed('b')];
 
-const readOnlyDeps: ToolDeps = {
+const readOnlyDeps = (snapshot: Snapshot): ToolDeps => ({
   providerFor: (key) =>
-    ({ account: ACCOUNTS.find((a) => a.key === key) }) as Partial<MailProvider> as MailProvider,
+    ({ account: snapshot.mailAccounts.get(key) }) as Partial<MailProvider> as MailProvider,
   writerFor: () => {
     throw new Error('every account is read-only, so no write tool asks for a writer');
   },
   log: () => undefined,
-};
+});
 
 export interface TestApp {
   app: Hono;
+  /** A change made here reaches the app, as in the real server. */
+  registry: Registry;
   flow: AuthorizationFlow;
   tokens: TokenService;
   store: Store;
@@ -65,18 +73,38 @@ export interface TestApp {
 /**
  * The clock starts at the real time: the SDK's Bearer gate checks expiresAt against Date.now(),
  * so a token issued on a fixed clock far from today would look expired or never expire.
- * accounts and deps default to ACCOUNTS without mail access; a caller with a real provider passes its own.
+ * accounts and depsFor default to ACCOUNTS without mail access; a caller with a real provider passes
+ * its own. Each account also gets the endpoint endpointRow builds for it, at the account's level.
  */
 export function createTestApp(
   publicUrl: URL = PUBLIC_URL,
   accounts: readonly Account[] = ACCOUNTS,
-  deps: ToolDeps = readOnlyDeps,
+  depsFor: (snapshot: Snapshot) => ToolDeps = readOnlyDeps,
 ): TestApp {
-  let current = Date.now();
-  const clock = (): number => current;
+  let time = Date.now();
+  const clock = (): number => time;
   const log = (): void => undefined;
   const httpErrors: HttpErrorRecord[] = [];
-  const store = Store.open(':memory:');
+  const db = openVersion2();
+  const store = new Store(db);
+  const box = new SecretBox(randomBytes(DATA_KEY_BYTES));
+  const config = new ConfigStore(db);
+  for (const { level, ...account } of accounts) {
+    // Sealed one by one, because the connection key comes from the sealed value.
+    const sealedPassword = box.sealPassword('invented password', account);
+    config.insertAccount(accountRow(account.key, { ...account, limit: level, sealedPassword }));
+    config.insertEndpoint(endpointRow(account.id, { [account.key]: level }));
+  }
+  const registry = new Registry({
+    db,
+    box,
+    publicUrl,
+    clock,
+    logError: (err) => {
+      throw err;
+    },
+  });
+  const current = (): Snapshot => registry.current();
   const fetchCimd: typeof fetch = (input) =>
     Promise.resolve(
       input === CLAUDE_CODE_ID
@@ -87,13 +115,9 @@ export function createTestApp(
         : new Response('not found', { status: 404 }),
     );
   const tokens = new TokenService(store, clock, log);
-  const resources = resourceUrls(
-    publicUrl,
-    accounts.map((a) => a.id),
-  );
   const flow = new AuthorizationFlow({
     publicUrl,
-    resources: new Set(resources.values()),
+    endpointFor: endpointLookup(current),
     cimd: new CimdResolver(fetchCimd, clock),
     tokens,
     limiter: new LoginLimiter(store, clock),
@@ -103,22 +127,25 @@ export function createTestApp(
     clock,
     log,
   });
-  const app = createApp(accounts, deps, {
+  const { app, snapshotChanged } = createApp({
     publicUrl,
-    resources,
+    current,
+    depsFor,
     oauth: { flow, tokens, behindProxy: false, remoteAddress: () => CLIENT_IP },
     logError: (record) => {
       httpErrors.push(record);
     },
   });
+  registry.onChange(snapshotChanged);
   return {
     app,
+    registry,
     flow,
     tokens,
     store,
     now: clock,
     advance: (ms) => {
-      current += ms;
+      time += ms;
     },
     fetch: (input, init) => {
       const request = new Request(input, init);

@@ -26,12 +26,6 @@ export function resourceUrl(publicUrl: URL, path: string): string {
 export const AUTHORIZE_PATH = '/authorize';
 export const TOKEN_PATH = '/token';
 
-/** Every MCP endpoint path and its resource identifier; an account's id is its endpoint's slug. */
-export function resourceUrls(publicUrl: URL, accountIds: readonly string[]): Map<string, string> {
-  const paths = [MCP_PATH, ...accountIds.map(endpointPath)];
-  return new Map(paths.map((path) => [path, resourceUrl(publicUrl, path)]));
-}
-
 /** RFC 8414 metadata of the built-in authorization server. */
 export function authorizationServerMetadata(publicUrl: URL): OAuthMetadata {
   const origin = publicUrl.origin;
