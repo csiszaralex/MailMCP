@@ -1,17 +1,29 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Hono, type Context } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { CredentialChecker } from '../auth/credentials.js';
-import type { Clock } from '../auth/tokens.js';
+import type { Clock, TokenService } from '../auth/tokens.js';
+import type { Registry } from '../config/registry.js';
+import type { AccessLevel } from '../config/types.js';
 import { html } from '../html.js';
 import { clientIp } from '../http/client-ip.js';
 import type { Fields } from '../http/form-body.js';
 import { errorClass, type HttpErrorLogger } from '../log.js';
+import { clientName } from './client-names.js';
 import { formLimit, formParser, localPath } from './forms.js';
+import {
+  describeChange,
+  levelOf,
+  parseLevel,
+  writeLevel,
+  type LevelTarget,
+} from './level-changes.js';
 import type { AdminLogger } from './log.js';
 import { layout, type Flash, type PageContext } from './pages/layout.js';
+import { overviewPage } from './pages/overview.js';
 import { signInPage, type SignInError } from './pages/sign-in.js';
 import { AdminCookies, requestRules, securityHeaders } from './security.js';
 import { SessionStore, type Session } from './session.js';
@@ -23,6 +35,8 @@ export interface AdminDeps {
   /** The one of the admin surface. */
   credentials: CredentialChecker;
   clock: Clock;
+  registry: Registry;
+  tokens: TokenService;
   behindProxy: boolean;
   /** The connection's peer address; injected so tests need no real Node server. */
   remoteAddress: (c: Context) => string | undefined;
@@ -44,6 +58,7 @@ interface AdminEnv {
 type AdminContext = Context<AdminEnv>;
 
 const SIGN_IN_PATH = '/sign-in';
+const UNDO_TOKEN_BYTES = 16;
 
 /** The only files served, so no path of a request reaches the disk. */
 const STATIC_FILES = {
@@ -78,7 +93,7 @@ function themeFrom(cookie: string | undefined): PageContext['theme'] {
  * a parsed form.
  */
 export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
-  const { adminUrl, log } = deps;
+  const { adminUrl, log, registry } = deps;
   const cookies = new AdminCookies(adminUrl);
   const sessions = new SessionStore(deps.clock);
 
@@ -114,6 +129,35 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     session.flash = null;
     return render(c, page, status, flash);
   };
+  /** The texts of the browser's language, for a message left by a POST. */
+  const textsOf = (c: Context) => texts[languageFrom(getCookie(c, 'lang'))];
+  const missing = (c: AdminContext): Response => show(c, missingPage, 404);
+  const logChange = (action: string, target: string, fields: string[]): void => {
+    log({ event: 'admin_change', action, target, fields });
+  };
+  const logLevel = (verb: 'set' | 'undone', { accountKey, endpointKey }: LevelTarget): void => {
+    const field = endpointKey === null ? 'limit' : 'access';
+    logChange(`${field}_${verb}`, endpointKey ?? accountKey, [field]);
+  };
+
+  /** A change made on the overview, which can be undone. `to` is undefined if it was no level. */
+  const changeLevel = (
+    c: AdminContext,
+    target: LevelTarget,
+    to: AccessLevel | null | undefined,
+  ): Response => {
+    const from = levelOf(registry.current(), target);
+    if (from === undefined || to === undefined) return missing(c);
+    if (from === to) return c.redirect('/', 303);
+    if (!writeLevel(registry, target, to)) return missing(c);
+
+    const token = randomBytes(UNDO_TOKEN_BYTES).toString('base64url');
+    c.var.session.undo = { ...target, token, from, to };
+    c.var.session.flash = { ...describeChange(textsOf(c), registry, target, from), undo: token };
+    logLevel('set', target);
+    return c.redirect('/', 303);
+  };
+
   const showSignIn = (
     c: Context,
     error: SignInError | null,
@@ -176,9 +220,62 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     log({ event: 'admin_logout', ip: ipOf(c) });
     return c.redirect(SIGN_IN_PATH, 303);
   });
-  app.get('/', (c) => show(c, (ctx) => layout(ctx, ctx.t.access, html`<h1>${ctx.t.access}</h1>`)));
+  app.get('/', (c) => {
+    const snapshot = registry.current();
+    const clients = new Map(snapshot.endpoints.map(({ key }) => [key, registry.liveGrants(key)]));
+    return show(c, (ctx) => overviewPage(ctx, { snapshot, clients, now: deps.clock() }));
+  });
 
-  app.notFound((c) => show(c, missingPage, 404));
+  app.post('/endpoints/:key/access/:accountKey', (c) =>
+    changeLevel(
+      c,
+      { endpointKey: c.req.param('key'), accountKey: c.req.param('accountKey') },
+      parseLevel(c.var.form.level),
+    ),
+  );
+  app.post('/accounts/:key/limit', (c) => {
+    const level = parseLevel(c.var.form.level);
+    // An account always has a limit: 'none' is not one.
+    const to = level === null ? undefined : level;
+    return changeLevel(c, { endpointKey: null, accountKey: c.req.param('key') }, to);
+  });
+
+  app.post('/undo', (c) => {
+    const { session } = c.var;
+    const undo = session.undo;
+    const t = textsOf(c);
+    const refused = (): Response => {
+      session.flash = { tone: 'bad', text: t.tUndoRefused };
+      return c.redirect('/', 303);
+    };
+    // A token of an older message must not use up the newer change.
+    if (undo === null || undo.token !== c.var.form.token) return refused();
+    session.undo = null;
+    // Only the value this change left there is taken back.
+    if (levelOf(registry.current(), undo) !== undo.to) return refused();
+    if (!writeLevel(registry, undo, undo.from)) return refused();
+    session.flash = describeChange(t, registry, undo, undo.to);
+    logLevel('undone', undo);
+    return c.redirect('/', 303);
+  });
+
+  app.post('/clients/:grantId/revoke', (c) => {
+    const grantId = c.req.param('grantId');
+    // Only a sign-in of an endpoint that is there.
+    for (const endpoint of registry.current().endpoints) {
+      const grant = registry.liveGrants(endpoint.key).find(({ id }) => id === grantId);
+      if (grant === undefined) continue;
+      deps.tokens.revokeGrant(grant.id);
+      c.var.session.flash = {
+        text: textsOf(c).tRevoked(clientName(grant.clientId), endpoint.path),
+      };
+      logChange('client_revoked', endpoint.key, []);
+      return c.redirect(localPath(c.var.form.back, adminUrl.origin), 303);
+    }
+    return missing(c);
+  });
+
+  app.notFound(missing);
   // As in the public app: the message or the stack may carry a request value, so only the class.
   app.onError((err, c) => {
     if (err instanceof HTTPException) return err.getResponse();

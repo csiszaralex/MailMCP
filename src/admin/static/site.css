@@ -1334,6 +1334,7 @@ form:not(:has([value='gmail']:checked)) .if-gmail {
 .fixed {
   display: inline-block;
   margin-left: -1px;
+  position: relative; /* keeps its .sr text inside the board, which scrolls sideways */
 }
 .limits .cell:not(:hover, .changed) {
   border-color: var(--edge);

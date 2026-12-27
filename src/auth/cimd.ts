@@ -8,12 +8,14 @@ import type { Clock } from './tokens.js';
  * Measured on 2026-11-28 from the `client` field of the production login_ok log lines: the claude.ai
  * connector and Claude Code. An exact list, not an origin: with an origin anyone could name any path
  * on it, such as a document published there, as a client_id. A client that moves to a new id fails
- * with authorize_rejected, whose `client` field shows the id to add here.
+ * with authorize_rejected, whose `client` field shows the id to add here. The value is the name the
+ * admin interface shows.
  */
-export const ALLOWED_CLIENT_IDS = [
-  'https://claude.ai/oauth/mcp-oauth-client-metadata',
-  'https://claude.ai/oauth/claude-code-client-metadata',
-] as const;
+export const CLIENT_NAMES: ReadonlyMap<string, string> = new Map([
+  ['https://claude.ai/oauth/mcp-oauth-client-metadata', 'Claude'],
+  ['https://claude.ai/oauth/claude-code-client-metadata', 'Claude Code'],
+]);
+export const ALLOWED_CLIENT_IDS: readonly string[] = [...CLIENT_NAMES.keys()];
 
 /** D35: fetch limits and cache lifetime. */
 export const CIMD_FETCH_TIMEOUT_MS = 5000;
