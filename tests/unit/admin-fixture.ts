@@ -4,7 +4,7 @@ import type { CredentialChecker } from '../../src/auth/credentials.js';
 import { totpAt } from '../../src/auth/totp.js';
 import type { Account } from '../../src/config/types.js';
 import type { HttpErrorRecord } from '../../src/log.js';
-import type { TestOutcome } from '../../src/mail/connection-test.js';
+import type { ConnectionTester, TestOutcome } from '../../src/mail/connection-test.js';
 import {
   CLIENT_IP,
   createTestApp,
@@ -54,13 +54,48 @@ export interface AdminTest {
   signIn: () => Promise<string>;
 }
 
+export const unescape = (text: string): string =>
+  text
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&');
+const attribute = (tag: string, name: string): string | undefined => {
+  const value = new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1];
+  return value === undefined ? undefined : unescape(value);
+};
+
+/** The fields a browser would send from the account form of a page. */
+export function formOf(page: string): Record<string, string> {
+  const editor = /<form[^>]*\sid="editor"[\s\S]*?<\/form>/.exec(page)?.[0];
+  if (editor === undefined) throw new Error('The page has no account form.');
+  const form: Record<string, string> = {};
+  for (const [tag] of editor.matchAll(/<input[^>]*>/g)) {
+    const name = attribute(tag, 'name');
+    const type = attribute(tag, 'type');
+    if (name === undefined) continue;
+    if ((type === 'radio' || type === 'checkbox') && !/\schecked[\s/>]/.test(tag)) continue;
+    form[name] = attribute(tag, 'value') ?? (type === 'checkbox' ? 'on' : '');
+  }
+  const signature = /<textarea[^>]*>([\s\S]*?)<\/textarea\s*>/.exec(editor)?.[1] ?? '';
+  // As a browser reads and sends it.
+  form.signature = unescape(signature).replace(/^\n/, '').replaceAll('\n', '\r\n');
+  return form;
+}
+
 /** The `name=value` of the cookie a response sets. */
 export function cookieOf(response: Response): string {
   return (response.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
 }
 
-export function createAdminTest(adminUrl: URL = ADMIN_URL, behindProxy = false): AdminTest {
-  const main = createTestApp();
+export function createAdminTest(
+  adminUrl: URL = ADMIN_URL,
+  behindProxy = false,
+  /** For a test with a real mail server: its own public side and a real tester. */
+  own: { main?: TestApp; tester?: Pick<ConnectionTester, 'test'> } = {},
+): AdminTest {
+  const main = own.main ?? createTestApp();
   const records: AdminLogRecord[] = [];
   const httpErrors: HttpErrorRecord[] = [];
   const credentials = credentialsFor(main.store, main.now, 'admin');
@@ -72,7 +107,7 @@ export function createAdminTest(adminUrl: URL = ADMIN_URL, behindProxy = false):
     clock: main.now,
     registry: main.registry,
     tokens: main.tokens,
-    tester: {
+    tester: own.tester ?? {
       test: async (account, password) => {
         tester.logins.push({ account, password });
         return tester.answer();
