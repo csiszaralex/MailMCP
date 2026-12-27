@@ -11,7 +11,7 @@ import {
   PROTECTED_RESOURCE_METADATA_PREFIX,
   TOKEN_PATH,
 } from '../auth/resources.js';
-import type { Snapshot } from '../config/snapshot.js';
+import type { Endpoint, Snapshot } from '../config/snapshot.js';
 import { errorClass, type HttpErrorLogger } from '../log.js';
 import type { ToolDeps } from '../server.js';
 import { McpEndpoints } from './mcp-endpoints.js';
@@ -22,8 +22,8 @@ export interface AppOptions {
   publicUrl: URL;
   /** The snapshot to serve from; each request reads it once and works from that one (D65). */
   current: () => Snapshot;
-  /** The mail access of a snapshot; called on every MCP request, so it must remember its answers. */
-  depsFor: (snapshot: Snapshot) => ToolDeps;
+  /** The mail access of an endpoint; called on every MCP request, so it must remember its answers. */
+  depsFor: (snapshot: Snapshot, endpoint: Endpoint) => ToolDeps;
   oauth: Omit<OAuthRouteDeps, 'publicUrl' | 'current'>;
   /** Gets the class of every error no route handled. */
   logError: HttpErrorLogger;

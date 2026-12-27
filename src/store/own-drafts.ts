@@ -2,9 +2,16 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import type { Clock } from '../auth/tokens.js';
 import { text } from './rows.js';
 
+/** What a draft is known by. Its owner is whoever is stored with both values. */
+export interface DraftIdentity {
+  /** Unique within an account at any one time, but another message may take it later. */
+  key: string;
+  /** Tells such messages apart; null when the key never goes to another one. */
+  messageId: string | null;
+}
+
 /**
- * Which endpoint wrote a draft last: only that one may see it whatever its filter says (D100). `draft`
- * is the id the mail layer gives, unique within an account.
+ * Which endpoint wrote a draft last: only that one may see it whatever its filter says (D100).
  *
  * It writes past Registry on purpose: a draft changes no snapshot and is no reason for a backup.
  */
@@ -23,13 +30,15 @@ export class OwnDrafts {
     // SELECT and not VALUES: a request can outlive its account, and its draft is written by then, so
     // the missing account must not turn it into an error.
     this.setStmt = db.prepare(
-      `INSERT INTO own_drafts (account_key, draft, endpoint_key, at)
-       SELECT key, ?, ?, ? FROM accounts WHERE key = ?
+      `INSERT INTO own_drafts (account_key, draft, message_id, endpoint_key, at)
+       SELECT key, ?, ?, ?, ? FROM accounts WHERE key = ?
        ON CONFLICT (account_key, draft)
-         DO UPDATE SET endpoint_key = excluded.endpoint_key, at = excluded.at`,
+         DO UPDATE SET message_id = excluded.message_id, endpoint_key = excluded.endpoint_key,
+           at = excluded.at`,
     );
     this.ownerStmt = db.prepare(
-      'SELECT endpoint_key FROM own_drafts WHERE account_key = ? AND draft = ?',
+      // IS and not =: a stored NULL fits null only.
+      'SELECT endpoint_key FROM own_drafts WHERE account_key = ? AND draft = ? AND message_id IS ?',
     );
     this.anyStmt = db.prepare(
       'SELECT 1 FROM own_drafts WHERE account_key = ? AND endpoint_key = ? LIMIT 1',
@@ -43,12 +52,12 @@ export class OwnDrafts {
   }
 
   /** Takes the place of the owner before. Does nothing if the account is gone. */
-  setOwner(accountKey: string, draft: string, endpointKey: string): void {
-    this.setStmt.run(draft, endpointKey, this.clock(), accountKey);
+  setOwner(accountKey: string, draft: DraftIdentity, endpointKey: string): void {
+    this.setStmt.run(draft.key, draft.messageId, endpointKey, this.clock(), accountKey);
   }
 
-  ownerOf(accountKey: string, draft: string): string | null {
-    const row = this.ownerStmt.get(accountKey, draft);
+  ownerOf(accountKey: string, draft: DraftIdentity): string | null {
+    const row = this.ownerStmt.get(accountKey, draft.key, draft.messageId);
     return row === undefined ? null : text(row, 'endpoint_key');
   }
 
@@ -56,13 +65,13 @@ export class OwnDrafts {
     return this.anyStmt.get(accountKey, endpointKey) !== undefined;
   }
 
-  /** The draft got another id. It keeps its owner and its time; without an owner nothing happens. */
+  /** The draft got another key. All else about it stays; without an owner nothing happens. */
   move(accountKey: string, from: string, to: string): void {
     this.moveStmt.run(to, accountKey, from);
   }
 
-  remove(accountKey: string, draft: string): void {
-    this.removeStmt.run(accountKey, draft);
+  remove(accountKey: string, key: string): void {
+    this.removeStmt.run(accountKey, key);
   }
 
   /** The built-in /mcp is an owner too but no stored endpoint, so no foreign key does this. */

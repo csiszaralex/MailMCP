@@ -59,7 +59,7 @@ function fakeProvider(acc: Account): MailProvider {
     account: acc,
     search: () => Promise.resolve({ total: 1, messages: [summary(acc)] }),
     getMessage: () => Promise.resolve(detail),
-    getThread: () => Promise.resolve({ messages: [detail], olderOmitted: 0 }),
+    getThread: () => Promise.resolve({ messages: [detail], olderOmitted: 0, hiddenByFilter: 0 }),
     findGmailMessage: () => Promise.resolve(null),
     downloadAttachment: () =>
       Promise.resolve({ filename: 'a.pdf', mimeType: 'application/pdf', data: Buffer.from('pdf') }),

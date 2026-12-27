@@ -14,6 +14,8 @@ import type { MailProvider } from '../../src/mail/types.js';
 import type { WriteTarget } from '../../src/mail/write-types.js';
 import type { SmtpSend } from '../../src/smtp/sender.js';
 import { accountNamed } from './account-fixture.js';
+import { unfiltered } from '../../src/mail/visibility.js';
+import { noDraftOwners } from './draft-owners-fixture.js';
 
 const ACCOUNT = accountNamed('personal', { key: 'k1', provider: 'gmail', level: 'send' });
 
@@ -106,6 +108,8 @@ function writerFor(
     new ImapPool(() => Promise.resolve(fake.client)),
     {} as MailProvider,
     smtp,
+    unfiltered,
+    noDraftOwners,
   );
 }
 

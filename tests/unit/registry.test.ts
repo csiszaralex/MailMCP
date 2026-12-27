@@ -1128,9 +1128,9 @@ describe('Registry filters', () => {
       registry.saveEndpoint(office, endpoint('office', {}, { [shop]: A, [other]: B }), undefined),
     );
     const drafts = new OwnDrafts(db, () => NOW);
-    drafts.setOwner(other, 'd1', office);
-    drafts.setOwner(other, 'd2', home);
-    drafts.setOwner(other, 'd3', BUILT_IN_ENDPOINT_KEY);
+    drafts.setOwner(other, { key: 'd1', messageId: null }, office);
+    drafts.setOwner(other, { key: 'd2', messageId: null }, home);
+    drafts.setOwner(other, { key: 'd3', messageId: null }, BUILT_IN_ENDPOINT_KEY);
 
     registry.deleteAccount(shop);
     expect([...registry.current().allFilters.keys()]).toEqual([other]);
@@ -1140,7 +1140,9 @@ describe('Registry filters', () => {
     registry.deleteEndpoint(office);
     expect(textOf()).toMatchObject({ endpoint: [] });
     expect(registry.current().allFilters.get(other)).toEqual(NONE);
-    const owners = ['d1', 'd2', 'd3'].map((draft) => drafts.ownerOf(other, draft));
+    const owners = ['d1', 'd2', 'd3'].map((draft) =>
+      drafts.ownerOf(other, { key: draft, messageId: null }),
+    );
     expect(owners).toEqual([null, home, BUILT_IN_ENDPOINT_KEY]);
   });
 

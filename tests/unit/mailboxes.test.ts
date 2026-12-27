@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ListResponse } from 'imapflow';
-import { resolveMailbox } from '../../src/imap/mailboxes.js';
+import { ImapFlow } from 'imapflow';
+import { normalizePath } from 'imapflow/lib/tools.js';
+import { openedPath, resolveMailbox } from '../../src/imap/mailboxes.js';
 import type { ImapClient } from '../../src/imap/client.js';
 import { MailError } from '../../src/errors.js';
 
@@ -48,5 +50,26 @@ describe('resolveMailbox', () => {
     await expect(result).rejects.toBeInstanceOf(MailError);
     await expect(result).rejects.toThrow('\\Junk');
     await expect(result).rejects.not.toThrow(/accounts\.yaml|mailboxes\./);
+  });
+});
+
+describe('openedPath', () => {
+  it.each(['', 'INBOX.'])('gives the path imapflow opens, with the prefix %j', (prefix) => {
+    const real = new ImapFlow({ host: 'imap.example.org', port: 993, auth: { user: 'a' } });
+    real.namespace = { prefix, delimiter: '.' };
+    const client = { namespace: { prefix } } as Partial<ImapClient> as ImapClient;
+    for (const path of ['inbox', 'INBOX', 'Bank', 'INBOX.Bank', 'inbox.Bank', 'Inboxes']) {
+      expect(openedPath(client, path), path).toBe(normalizePath(real, path));
+    }
+  });
+
+  it('is what a configured folder resolves to', async () => {
+    const client = { namespace: { prefix: 'INBOX.' } } as Partial<ImapClient> as ImapClient;
+    const trash = await resolveMailbox(
+      client,
+      { kind: 'special', use: '\\Trash' },
+      { trash: 'Trash' },
+    );
+    expect(trash).toBe('INBOX.Trash');
   });
 });

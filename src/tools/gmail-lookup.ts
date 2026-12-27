@@ -6,6 +6,7 @@ import type { BodyFormat, MailProvider, MessageDetail, ThreadPage } from '../mai
 // and the first that has the conversation or message answers. An account that fails stops the
 // call, so a lookup never silently skips one. If the call itself gives an account, that one is
 // the only provider and `chosen` is true, which changes nothing but the not_found text.
+// An account whose filter hides it does not stop the call: another account may show it (D99).
 
 /**
  * not_found for a link no searched account has. It names the accounts asked: the link may come
@@ -35,29 +36,48 @@ function notInAnyAccount(
   );
 }
 
-export async function gmailThread(
+/**
+ * The answer of the first provider that has one. `ask` gives null, or fails with not_found, where
+ * the account lacks it. If none answers but an account hid it, the error is hidden_by_filter.
+ */
+async function firstAnswer<T>(
+  providers: readonly MailProvider[],
+  ask: (provider: MailProvider) => Promise<T | null>,
+  notFound: () => MailError,
+): Promise<T> {
+  let hidden: MailError | undefined;
+  for (const provider of providers) {
+    try {
+      const answer = await ask(provider);
+      if (answer !== null) return answer;
+    } catch (err) {
+      if (!(err instanceof MailError)) throw err;
+      if (err.code === 'hidden_by_filter') hidden ??= err;
+      else if (err.code !== 'not_found') throw err;
+    }
+  }
+  throw hidden ?? notFound();
+}
+
+export function gmailThread(
   providers: readonly MailProvider[],
   web: GmailWebRef,
   format: BodyFormat,
   chosen = false,
 ): Promise<ThreadPage> {
-  for (const provider of providers) {
-    let gmailThreadId = web.kind === 'thread' ? web.gmailThreadId : null;
-    if (web.kind === 'message') {
-      gmailThreadId = (await provider.findGmailMessage(web.gmailMessageId))?.gmailThreadId ?? null;
-    }
-    if (gmailThreadId === null) continue;
-    try {
-      return await provider.getThread(
-        { kind: 'gmail', account: provider.account.key, gmailThreadId },
-        format,
-      );
-    } catch (err) {
-      // This account has no such thread, so the next one is asked; any other failure stops the call.
-      if (!(err instanceof MailError && err.code === 'not_found')) throw err;
-    }
-  }
-  throw notInAnyAccount(providers, 'conversation', chosen);
+  return firstAnswer(
+    providers,
+    async (provider) => {
+      const gmailThreadId =
+        web.kind === 'thread'
+          ? web.gmailThreadId
+          : (await provider.findGmailMessage(web.gmailMessageId))?.gmailThreadId;
+      if (gmailThreadId === undefined) return null;
+      const account = provider.account.key;
+      return provider.getThread({ kind: 'gmail', account, gmailThreadId }, format);
+    },
+    () => notInAnyAccount(providers, 'conversation', chosen),
+  );
 }
 
 export async function gmailMessage(
@@ -72,9 +92,12 @@ export async function gmailMessage(
       'This Gmail link names a conversation; use get_thread.',
     );
   }
-  for (const provider of providers) {
-    const hit = await provider.findGmailMessage(web.gmailMessageId);
-    if (hit !== null) return provider.getMessage(hit.ref, format);
-  }
-  throw notInAnyAccount(providers, 'message', chosen);
+  return firstAnswer(
+    providers,
+    async (provider) => {
+      const hit = await provider.findGmailMessage(web.gmailMessageId);
+      return hit === null ? null : provider.getMessage(hit.ref, format);
+    },
+    () => notInAnyAccount(providers, 'message', chosen),
+  );
 }

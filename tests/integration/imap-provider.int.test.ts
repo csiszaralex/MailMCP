@@ -4,6 +4,7 @@ import { ImapMailProvider } from '../../src/mail/imap-provider.js';
 import { decodeMessageId, decodeThreadId } from '../../src/ids.js';
 import { MailError } from '../../src/errors.js';
 import { seed, startGreenMail, type GreenMail } from './greenmail.js';
+import { unfiltered } from '../../src/mail/visibility.js';
 
 let gm: GreenMail;
 let pool: ImapPool;
@@ -13,7 +14,7 @@ beforeAll(async () => {
   gm = await startGreenMail();
   await seed(gm);
   pool = new ImapPool(gm.connect, 60_000);
-  provider = new ImapMailProvider(gm.account, pool);
+  provider = new ImapMailProvider(gm.account, pool, unfiltered);
 });
 
 afterAll(async () => {

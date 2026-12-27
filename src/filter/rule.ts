@@ -138,7 +138,8 @@ export function labelConditions(rule: FilterRule): Condition[] {
   return allConditions(rule).filter((c) => c.field === 'label');
 }
 
-const fold = (text: string): string => text.normalize('NFC').toLowerCase();
+/** How two names or texts are compared: NFC, and case is ignored (D93). */
+export const fold = (text: string): string => text.normalize('NFC').toLowerCase();
 
 /**
  * Whether the whole text fits the pattern: * is any number of characters, case is ignored. On a

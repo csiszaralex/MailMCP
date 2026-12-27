@@ -19,6 +19,7 @@ import type { ImapClient } from '../../src/imap/client.js';
 import { BODY_TEXT_LIMIT_BYTES, RAW_LIMIT_BYTES } from '../../src/mail/body.js';
 import { decodeMessageId, decodeThreadId } from '../../src/ids.js';
 import { accountNamed, testAccount } from './account-fixture.js';
+import { unfiltered } from '../../src/mail/visibility.js';
 
 const ACCOUNT = accountNamed('work');
 /** An account the owner renamed: its key is not its AI id (D54). */
@@ -100,7 +101,11 @@ function fakeServer(
 }
 
 function providerFor(fake: Fake, account = ACCOUNT): ImapMailProvider {
-  return new ImapMailProvider(account, new ImapPool(() => Promise.resolve(fake.client)));
+  return new ImapMailProvider(
+    account,
+    new ImapPool(() => Promise.resolve(fake.client)),
+    unfiltered,
+  );
 }
 
 const REF = { account: 'work', mailbox: 'INBOX', uidValidity: '9', uid: 4 };

@@ -4,15 +4,24 @@ import type { ImapClient } from './client.js';
 /** `read` locks the mailbox with EXAMINE (read-only), `write` with SELECT. */
 export type LockAccess = 'read' | 'write';
 
+/** The mailbox a lock holds open. Each lock gives a new object. */
+export interface OpenMailbox {
+  /** The name it was opened by, not the one the caller asked for (D120). */
+  path: string;
+  /** UIDVALIDITY as a decimal string, as MessageRef carries it. */
+  uidValidity: string;
+  specialUse?: string;
+}
+
 /**
- * Runs `fn` while holding the mailbox lock and hands it the mailbox's UIDVALIDITY.
+ * Runs `fn` while holding the mailbox lock and hands it the opened mailbox.
  * `from` says where the path came from, so a missing mailbox gets the right hint.
  */
 export async function withMailbox<T>(
   client: ImapClient,
   path: string,
   opts: { access: LockAccess; from: 'query' | 'id' },
-  fn: (uidValidity: string) => Promise<T>,
+  fn: (mailbox: OpenMailbox) => Promise<T>,
 ): Promise<T> {
   let lock;
   try {
@@ -36,7 +45,12 @@ export async function withMailbox<T>(
     const mailbox = client.mailbox;
     // Only after the connection dropped right after the lock: not a missing mailbox.
     if (mailbox === false) throw new Error('No mailbox is selected after the lock.');
-    return await fn(mailbox.uidValidity.toString());
+    const { path: opened, uidValidity, specialUse } = mailbox;
+    return await fn({
+      path: opened,
+      uidValidity: uidValidity.toString(),
+      ...(specialUse === undefined ? {} : { specialUse }),
+    });
   } finally {
     lock.release();
   }

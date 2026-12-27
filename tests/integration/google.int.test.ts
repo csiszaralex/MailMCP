@@ -1,7 +1,6 @@
 import { inspect } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchAccounts } from '../../src/aggregate/search.js';
-import type { Snapshot } from '../../src/config/snapshot.js';
 import type { Account } from '../../src/config/types.js';
 import { GoogleError, type GoogleOAuth } from '../../src/google/oauth.js';
 import { GoogleTokens } from '../../src/google/tokens.js';
@@ -20,6 +19,8 @@ import {
   plainSender,
 } from './greenmail-client.js';
 import { seed, startGreenMail, WRITE_MAILBOXES, type GreenMail } from './greenmail.js';
+import { OwnDrafts } from '../../src/store/own-drafts.js';
+import type { AppOptions } from '../../src/http/app.js';
 
 /**
  * Accounts in Google mode against a mail server, wired as in main.ts. GreenMail takes a user's
@@ -45,7 +46,7 @@ afterAll(async () => {
 
 let main: TestApp;
 let pool: ImapPool;
-let depsFor: (snapshot: Snapshot) => ToolDeps;
+let depsFor: AppOptions['depsFor'];
 let refresh: ReturnType<typeof vi.fn<GoogleOAuth['refresh']>>;
 let lookup: ReturnType<typeof credentialLookup>;
 
@@ -73,7 +74,13 @@ beforeEach(() => {
       ? stored(account, refused)
       : Promise.resolve({ password: GREENMAIL_PASSWORD });
   pool = new ImapPool(plainConnector(lookup));
-  depsFor = mailAccess(pool, plainSender(lookup), () => undefined);
+  depsFor = mailAccess(
+    pool,
+    plainSender(lookup),
+    () => undefined,
+    new OwnDrafts(main.db, main.now),
+    main.now,
+  );
 });
 
 afterEach(async () => {
@@ -82,7 +89,12 @@ afterEach(async () => {
 });
 
 const access = (accessToken: string) => ({ accessToken, expiresAt: main.now() + 3_600_000 });
-const deps = (): ToolDeps => depsFor(main.registry.current());
+const deps = (): ToolDeps => {
+  const snapshot = main.registry.current();
+  const builtIn = snapshot.byPath.get('/mcp');
+  if (builtIn === undefined) throw new Error('no /mcp');
+  return depsFor(snapshot, builtIn);
+};
 const alice = (): Account => {
   const account = main.registry.current().mailAccounts.get(gm.account.key);
   if (account === undefined) throw new Error('no such account');

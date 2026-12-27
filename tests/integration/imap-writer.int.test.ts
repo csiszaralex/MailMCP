@@ -13,6 +13,8 @@ import type {
 } from '../../src/mail/write-types.js';
 import type { Envelope, SmtpSend } from '../../src/smtp/sender.js';
 import { seed, startGreenMail, WRITE_MAILBOXES, type GreenMail } from './greenmail.js';
+import { unfiltered } from '../../src/mail/visibility.js';
+import { noDraftOwners } from '../unit/draft-owners-fixture.js';
 
 let gm: GreenMail;
 let pool: ImapPool;
@@ -27,9 +29,9 @@ beforeAll(async () => {
   await seed(gm);
   pool = new ImapPool(gm.connect, 60_000);
   account = { ...gm.account, mailboxes: WRITE_MAILBOXES };
-  reader = new ImapMailProvider(account, pool);
-  writer = new ImapMailWriter(account, pool, reader, gm.send);
-  bobReader = new ImapMailProvider(gm.bob, pool);
+  reader = new ImapMailProvider(account, pool, unfiltered);
+  writer = new ImapMailWriter(account, pool, reader, gm.send, unfiltered, noDraftOwners);
+  bobReader = new ImapMailProvider(gm.bob, pool, unfiltered);
 });
 
 afterAll(async () => {
@@ -150,7 +152,14 @@ describe('createDraft', () => {
   });
 
   it('adds the signature when asked', async () => {
-    const signed = new ImapMailWriter({ ...account, signature: 'Alice A.' }, pool, reader, gm.send);
+    const signed = new ImapMailWriter(
+      { ...account, signature: 'Alice A.' },
+      pool,
+      reader,
+      gm.send,
+      unfiltered,
+      noDraftOwners,
+    );
     const out = await signed.createDraft(
       composition({
         to: ['bob@example.com'],
@@ -551,7 +560,10 @@ function recordingWriter(): { writer: ImapMailWriter; envelopes: Envelope[] } {
     envelopes.push(envelope);
     return gm.send(acc, raw, envelope);
   };
-  return { writer: new ImapMailWriter(account, pool, reader, send), envelopes };
+  return {
+    writer: new ImapMailWriter(account, pool, reader, send, unfiltered, noDraftOwners),
+    envelopes,
+  };
 }
 
 describe('send', () => {

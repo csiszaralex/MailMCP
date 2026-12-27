@@ -160,14 +160,14 @@ function serverKey(endpoint: Endpoint): string {
 /** Serves the MCP endpoints of the current snapshot (D61, D65). */
 export class McpEndpoints {
   readonly #current: () => Snapshot;
-  readonly #depsFor: (snapshot: Snapshot) => ToolDeps;
+  readonly #depsFor: (snapshot: Snapshot, endpoint: Endpoint) => ToolDeps;
   readonly #verifier: OAuthTokenVerifier;
   /** By serverKey, only for endpoints of the current snapshot, each from its first request on. */
   readonly #servers = new Map<string, EndpointServer>();
 
   constructor(options: {
     current: () => Snapshot;
-    depsFor: (snapshot: Snapshot) => ToolDeps;
+    depsFor: (snapshot: Snapshot, endpoint: Endpoint) => ToolDeps;
     verifier: OAuthTokenVerifier;
   }) {
     this.#current = options.current;
@@ -183,7 +183,8 @@ export class McpEndpoints {
     const snapshot = this.#current();
     const endpoint = snapshot.byPath.get(path);
     if (endpoint === undefined) return undefined;
-    return this.#serverOf(endpoint).run({ endpoint, deps: this.#depsFor(snapshot) }, request);
+    const deps = this.#depsFor(snapshot, endpoint);
+    return this.#serverOf(endpoint).run({ endpoint, deps }, request);
   }
 
   /** Call it after every change, when current() already gives the new snapshot. */
