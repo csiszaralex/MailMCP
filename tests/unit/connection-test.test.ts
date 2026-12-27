@@ -397,6 +397,7 @@ describe('testSaved', () => {
     await expect(testSaved(tester, SHARED_HOST, credentialFor)).resolves.toEqual({
       result: 'unreachable',
       server: 'google',
+      clientRefused: false,
     });
     await expect(testSaved(tester, SHARED_HOST, credentialFor)).rejects.toThrow('broken');
   });

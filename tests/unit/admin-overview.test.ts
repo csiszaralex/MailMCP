@@ -121,6 +121,7 @@ const render = (
     snapshot: buildSnapshot(accounts, endpoints, PUBLIC_URL),
     clients: grants,
     now,
+    google: false,
   });
 
 const grant = (overrides: Partial<GrantRow> = {}): GrantRow => ({

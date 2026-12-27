@@ -4,6 +4,7 @@ import { createTransport } from 'nodemailer';
 import type { Clock } from '../auth/tokens.js';
 import type { Account, Credential, CredentialLookup } from '../config/types.js';
 import { MailError } from '../errors.js';
+import { GoogleError } from '../google/oauth.js';
 import { imapConnectionOptions, type ImapClient } from '../imap/client.js';
 import { isCredentialRejection } from '../imap/login-errors.js';
 import { isSmtpRefusal, smtpTransportOptions } from '../smtp/sender.js';
@@ -25,7 +26,7 @@ export type TestOutcome =
   | { result: 'ok' }
   | TestFailure
   /** Google gave no access token (testSaved), so no mail server was tried. */
-  | { result: 'unreachable'; server: 'google' }
+  | { result: 'unreachable'; server: 'google'; clientRefused: boolean }
   | { result: 'limited' };
 
 export interface ConnectionTesterDeps {
@@ -177,9 +178,9 @@ export async function testSaved(
   } catch (err) {
     // The tester never throws one, so it comes from the lookup.
     if (!(err instanceof MailError)) throw err;
-    return err.code === 'login_required'
-      ? { result: 'login_required' }
-      : { result: 'unreachable', server: 'google' };
+    if (err.code === 'login_required') return { result: 'login_required' };
+    const clientRefused = err.cause instanceof GoogleError && err.cause.reason === 'client';
+    return { result: 'unreachable', server: 'google', clientRefused };
   }
 }
 

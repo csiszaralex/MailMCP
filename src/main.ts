@@ -85,8 +85,9 @@ if (accountCount === 0) stderrStartupLogger({ event: 'no_accounts' });
 
 const store = new Store(db);
 const current = () => registry.current();
+const googleOAuth = google === undefined ? undefined : new GoogleOAuth(google, fetch, Date.now);
 const googleTokens = new GoogleTokens({
-  oauth: google === undefined ? undefined : new GoogleOAuth(google, fetch, Date.now),
+  oauth: googleOAuth,
   registry,
   adminUrl: admin?.url,
   clock: Date.now,
@@ -143,6 +144,7 @@ if (admin !== undefined) {
       tokens,
       tester: new ConnectionTester({ connectImap, verifySmtp, clock: Date.now }),
       credentialFor,
+      google: googleOAuth,
       behindProxy,
       remoteAddress,
       log: stderrAdminLogger,

@@ -119,6 +119,18 @@ function toast(t: Texts, { tone, text, undo }: Flash): SafeHtml {
   </div>`;
 }
 
+export function documentHead(title: string, script: string): SafeHtml {
+  return html`<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>${title} | MailMCP</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/site.css" />
+    <script src="/${script}" type="module"></script>
+  </head>`;
+}
+
 /** A whole document. A bare one, for the sign-in page, has no way into the pages behind it. */
 export function layout(
   ctx: PageContext,
@@ -130,15 +142,7 @@ export function layout(
   const bare = options.bare ?? false;
   const other = language === 'hu' ? 'en' : 'hu';
   const page = html`<html lang="${language}" ${theme !== null && html`data-theme="${theme}"`}>
-    <head>
-      <meta charset="utf-8" />
-      <meta name="viewport" content="width=device-width,initial-scale=1" />
-      <meta name="color-scheme" content="light dark" />
-      <title>${title} | MailMCP</title>
-      <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-      <link rel="stylesheet" href="/site.css" />
-      <script src="/site.js" type="module"></script>
-    </head>
+    ${documentHead(title, 'site.js')}
     <body>
       ${SPRITE}
       <header class="top">

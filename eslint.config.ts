@@ -45,6 +45,7 @@ export default defineConfig(
         addEventListener: 'readonly',
         document: 'readonly',
         fetch: 'readonly',
+        history: 'readonly',
         location: 'readonly',
         matchMedia: 'readonly',
         navigator: 'readonly',

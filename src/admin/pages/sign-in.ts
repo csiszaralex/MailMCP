@@ -1,14 +1,25 @@
 import { html } from '../../html.js';
+import type { Texts } from '../texts/index.js';
 import { icon, layout, type PageContext } from './layout.js';
 
-/** Why the last attempt was refused. */
-export type SignInError = { kind: 'failed' } | { kind: 'blocked'; retryAfterSeconds: number };
+/** Why the last attempt was refused, or why there is no way on from Google. */
+export type SignInError =
+  { kind: 'failed' } | { kind: 'blocked'; retryAfterSeconds: number } | { kind: 'google' };
+
+function errorText(t: Texts, error: SignInError): string {
+  switch (error.kind) {
+    case 'failed':
+      return t.signInFailed;
+    case 'blocked':
+      return t.signInBlocked(error.retryAfterSeconds);
+    case 'google':
+      return t.googleExpired;
+  }
+}
 
 export function signInPage(ctx: PageContext, error: SignInError | null): string {
   const { t } = ctx;
-  const why =
-    error !== null &&
-    (error.kind === 'failed' ? t.signInFailed : t.signInBlocked(error.retryAfterSeconds));
+  const why = error !== null && errorText(t, error);
   const body = html`<form method="post" action="/sign-in" class="signin">
     <h1>${t.signIn}</h1>
     ${why !== false && html`<p class="error" role="alert">${icon('warn')}<span>${why}</span></p>`}

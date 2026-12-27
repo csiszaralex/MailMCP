@@ -9,10 +9,11 @@ import { GoogleError, type GoogleAccess, type GoogleOAuth } from './oauth.js';
 const EXPIRY_MARGIN_MS = 5 * 60_000;
 
 /** Google refused the server's client, or none is set up: the owner of the server has to act (D88). */
-function clientRefused(account: Account): MailError {
+function clientRefused(account: Account, cause?: GoogleError): MailError {
   return new MailError(
     'connection_failed',
     `Google refused this server's OAuth client for account "${account.id}". Check MAILMCP_GOOGLE_CLIENT_ID and MAILMCP_GOOGLE_CLIENT_SECRET; if the client was replaced, sign in to the account again.`,
+    { cause },
   );
 }
 
@@ -119,7 +120,7 @@ export class GoogleTokens {
       if (!(err instanceof GoogleError)) throw err;
       const { reason } = err;
       this.#log({ event: 'google_token_failed', account: account.key, reason });
-      if (reason === 'client') throw clientRefused(account);
+      if (reason === 'client') throw clientRefused(account, err);
       // Not marked if the account has another secret by now (D83): the next call uses that one.
       if (reason === 'invalid_grant' && this.#registry.markSignInNeeded(account)) {
         throw this.#signedOut(account);

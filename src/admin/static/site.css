@@ -197,6 +197,9 @@ h3 {
   line-height: 1.45;
   color: var(--soft);
 }
+:is(.hint, dialog) a {
+  color: inherit;
+}
 .lead {
   color: var(--soft);
 }
@@ -1304,7 +1307,9 @@ dialog form {
   font-weight: 600;
   font-size: 0.9375rem;
 }
-form:not(:has([value='gmail']:checked)) .if-gmail {
+form:not(:has([value='gmail']:checked)) .if-gmail,
+.editor:not(:has([name='auth'][value='google']:checked):has([value='gmail']:checked)) .if-google,
+.editor:has([name='auth'][value='google']:checked):has([value='gmail']:checked) .if-password {
   display: none;
 }
 .limitpick:not(:has([value='read']:checked)) .does-read,
@@ -1761,6 +1766,9 @@ form:not(:has([value='gmail']:checked)) .if-gmail {
   .seg {
     width: 100%;
   }
+  .seg:has([name='auth']) {
+    grid-auto-columns: auto;
+  } /* its long labels do not fit in equal halves of a phone */
   .seg label {
     padding: 0 0.3rem;
     min-height: 2.5rem;

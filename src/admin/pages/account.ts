@@ -12,6 +12,7 @@ import {
   editorHead,
   fieldError,
   formBar,
+  googleRevoke,
   ID_ATTRS,
   invalid,
   leaveDialog,
@@ -32,8 +33,12 @@ export interface AccountView {
   errors?: Readonly<Record<string, string>>;
   /** Why the connection test failed; the account can be saved anyway then. */
   failed?: string | undefined;
+  /** Why the Google sign-in failed; a new or changed connection cannot be saved without a new one. */
+  refused?: string;
   /** The id of the password that is kept for this form. */
   heldId?: string | undefined;
+  /** Google sign-in is set up (D76). */
+  google: boolean;
   snapshot: Snapshot;
   /** The clients signed in on /mcp. */
   clients: readonly string[];
@@ -43,7 +48,7 @@ export interface AccountView {
 type Part = 'connection' | 'ai' | 'access';
 
 const PARTS = {
-  connection: ['kind', 'address', 'user', 'imapHost', 'imapPort', 'smtpHost', 'smtpPort'],
+  connection: ['kind', 'auth', 'address', 'user', 'imapHost', 'imapPort', 'smtpHost', 'smtpPort'],
   ai: ['id', 'purpose', 'signature'],
   access: ['limit', 'ask'],
 } as const satisfies Record<Part, readonly (keyof AccountValues)[]>;
@@ -53,7 +58,8 @@ const LIMITS = [1, 2, 3] as const;
 
 export function accountPage(ctx: PageContext, view: AccountView): string {
   const { t } = ctx;
-  const { saved, values, revision, unsaved = false, errors = {}, failed, heldId, now } = view;
+  const { saved, values, revision, unsaved = false, errors = {}, failed, refused } = view;
+  const { heldId, google, now } = view;
   const stored = saved === undefined ? undefined : valuesOf(saved);
   const path = saved === undefined ? '/accounts/new' : `/accounts/${encodeURIComponent(saved.key)}`;
   const since = (at: number): string => t.ago(Math.round((now - at) / 60_000));
@@ -70,6 +76,9 @@ export function accountPage(ctx: PageContext, view: AccountView): string {
     return (
       part === 'connection' &&
       (failed !== undefined ||
+        refused !== undefined ||
+        saved?.signInNeeded === true ||
+        (saved?.auth === 'google' && !google) ||
         errors.password !== undefined ||
         saved?.test?.result !== 'ok' ||
         isUnsaved(part))
@@ -101,9 +110,12 @@ export function accountPage(ctx: PageContext, view: AccountView): string {
       action="${path}"
       novalidate
       ${unsaved && html`data-unsaved`}
-      ${stored !== undefined && html`data-kind="${stored.kind}"`}
-    >
       ${
+        stored !== undefined &&
+        html`data-kind="${stored.kind}" ${google && html`data-auth="${stored.auth}"`}`
+      }
+    >
+      ${google && saved?.auth === 'google' && DEFAULT_BUTTON}${
         revision !== undefined && html`<input type="hidden" name="revision" value="${revision}" />`
       }${heldId !== undefined && html`<input type="hidden" name="held" value="${heldId}" />`}
       <section>
@@ -121,24 +133,24 @@ export function accountPage(ctx: PageContext, view: AccountView): string {
         connectionFields(t, view, stored, errors),
       )}
       ${section('access', t.accessSection, states.access, accessFields(t, values, errors))}
-      ${formBar(t, saved === undefined ? t.testAndAdd : t.save)}
+      ${formBar(t, saveLabel(t, saved, google))}
     </form>
     ${leaveDialog(t)}`;
 
   const title = saved?.name ?? t.addAccount;
-  // The hidden button is the first of the form, so that Enter in a field means "save and test".
   const anyway =
     failed !== undefined &&
     html`<p>${t.anywayText}</p>
-      <button form="editor" class="sr" tabindex="-1" aria-hidden="true"></button
-      ><button form="editor" class="btn" name="anyway" value="1">${t.saveAnyway}</button>`;
+      ${DEFAULT_BUTTON}<button form="editor" class="btn" name="anyway" value="1">
+        ${t.saveAnyway}
+      </button>`;
   return layout(
     ctx,
     title,
     html`${editorHead(
         t,
         saved === undefined ? title : html`${title} <small>${saved.address}</small>`,
-        failed ?? Object.values(errors)[0],
+        failed ?? refused ?? Object.values(errors)[0],
         anyway,
       )}
       <div class="editor">
@@ -147,12 +159,32 @@ export function accountPage(ctx: PageContext, view: AccountView): string {
           ${
             saved === undefined
               ? whatHappens(t, view.clients)
-              : html`${tester(t, saved.test, heldId !== undefined, since)}${deletion(t, saved, view.snapshot, path)}
+              : html`${tester(t, saved, heldId !== undefined, since)}${deletion(t, saved, view.snapshot, path)}
                   <form method="post" id="testing" action="${path}/test" data-live></form>`
           }
         </aside>
       </div>`,
   );
+}
+
+/** The first button of the form, so that Enter in a field means "save" and not what the next one does. */
+const DEFAULT_BUTTON = html`<button
+  form="editor"
+  class="sr"
+  tabindex="-1"
+  aria-hidden="true"
+></button>`;
+
+/**
+ * Says so when a save leads to Google. The method chosen in the form decides, which site.css follows;
+ * a saved Google account needs it only for a changed connection, which only site.js can tell.
+ */
+function saveLabel(t: Texts, saved: AccountRow | undefined, google: boolean): SafeHtml | string {
+  const save = saved === undefined ? t.testAndAdd : t.save;
+  if (!google) return save;
+  return saved?.auth === 'google'
+    ? html`<span data-stay>${save}</span><span data-go hidden>${t.googleGo}</span>`
+    : html`<span class="if-password">${save}</span><span class="if-google">${t.googleGo}</span>`;
 }
 
 /**
@@ -167,14 +199,15 @@ function stateLines(
 ): Record<Part, SafeHtml> {
   if (saved === undefined) return { connection: html``, ai: html``, access: html`` };
   const { test } = saved;
-  const failing = test !== null && test.result !== 'ok';
+  const failing = saved.signInNeeded || (test !== null && test.result !== 'ok');
+  const trouble = saved.signInNeeded ? t.signInNeeded : t.notConnected;
   const tested = test === null ? t.stUntested : t.stTested(since(test.at));
   const access = [t.stLimit(t.levels[rankOf(saved.limit)] ?? '')];
   if (saved.limit === 'send' && saved.askBeforeSend) access.push(t.stAsk);
   return {
     connection: html`${saved.provider === 'gmail' ? t.gmail : saved.imap.host}, ${saved.address},
       <span class="tested ${failing && 'bad'}" ${pending && html`hidden`}
-        >${failing ? t.notConnected : tested}</span
+        >${failing ? trouble : tested}</span
       ><span class="stale" ${!pending && html`hidden`}>${t.stStale}</span>`,
     ai: html`${saved.id}, ${saved.description ?? t.stNoPurpose}`,
     access: html`${access.join(', ')}`,
@@ -221,7 +254,7 @@ ${values.signature}</textarea
 
 function connectionFields(
   t: Texts,
-  { saved, values, heldId }: AccountView,
+  { saved, values, heldId, google }: AccountView,
   stored: AccountValues | undefined,
   errors: Errors,
 ): SafeHtml {
@@ -252,7 +285,8 @@ function connectionFields(
   const userAlways = gmailWithUser(saved);
   const passwordHint = ((): SafeHtml => {
     if (heldId !== undefined) return html`${t.pwPending}`;
-    if (saved === undefined) return html`${t.pwNew}`;
+    // The secret of a Google account is no password.
+    if (saved?.auth !== 'password') return html`${t.pwNew}`;
     return html`<span class="keep">${t.pwKeep}</span
       ><span class="again" hidden>${t.pwAgain}</span>`;
   })();
@@ -267,6 +301,7 @@ function connectionFields(
       })}
       <p class="hint if-gmail">${t.gmailHint}</p>
     </div>
+    ${signInMethod(t, saved, values, google)}
     ${textField('address', t.address, values.address, {
       hint: t.addressHint,
       error: errors.address,
@@ -274,7 +309,7 @@ function connectionFields(
     })}
     <div class="if-server">${server('imap')}${server('smtp')}${!userAlways && user}</div>
     ${userAlways && user}
-    <div class="field">
+    <div class="field if-password">
       <label for="password">${t.appPassword}</label
       ><input
         id="password"
@@ -286,8 +321,46 @@ function connectionFields(
         aria-describedby="password-hint password-error"
       />
       <p class="hint" id="password-hint">${passwordHint}</p>
-      ${fieldError('password', errors.password)}
+      ${fieldError('password', errors.password)}${
+        saved?.auth === 'google' && html`<p class="hint">${googleRevoke(t)}</p>`
+      }
     </div>`;
+}
+
+/** How the server signs in to a Gmail account. Nothing for a password account without the client. */
+function signInMethod(
+  t: Texts,
+  saved: AccountRow | undefined,
+  values: AccountValues,
+  google: boolean,
+): SafeHtml | false {
+  const isSaved = saved?.auth === 'google';
+  if (!google) {
+    // The hidden field keeps a save without a password from counting as a switch to one.
+    return (
+      isSaved &&
+      html`<input type="hidden" name="auth" value="google" />
+        <p class="bad">${icon('warn')}<span>${t.googleNotSet}</span></p>`
+    );
+  }
+  return html`<div class="field if-gmail">
+      <span class="label">${t.authMethod}</span>${segments('auth', {
+        options: [
+          ['google', t.authGoogle],
+          ['password', t.authPassword],
+        ],
+        chosen: values.auth,
+        label: t.authMethod,
+      })}
+      <p class="hint if-google" ${isSaved && html`data-go hidden`}>${t.authGoogleHint}</p>
+    </div>
+    ${
+      isSaved &&
+      html`<div class="field if-google" data-part="google">
+        ${saved.signInNeeded && html`<p class="bad">${icon('warn')}<span>${t.signInNeededText}</span></p>`}
+        <button class="btn" name="signin" value="1">${t.signInAgain}</button>
+      </div>`
+    }`;
 }
 
 function accessFields(t: Texts, values: AccountValues, errors: Errors): SafeHtml {
@@ -313,17 +386,23 @@ function accessFields(t: Texts, values: AccountValues, errors: Errors): SafeHtml
 /** The stored result does not say which server it was, nor that the limit of tests was reached. */
 function tester(
   t: Texts,
-  test: TestRecord | null,
+  { test, auth, signInNeeded }: AccountRow,
   pending: boolean,
   since: (at: number) => string,
 ): SafeHtml {
+  const whyNot = ({ result }: TestRecord): string => {
+    if (result === 'rejected') return auth === 'google' ? t.googleFailed : t.why.rejected;
+    return auth === 'google' ? t.googleNoAnswer : t.why.unreachable(null);
+  };
   const result = ((): SafeHtml => {
+    if (signInNeeded) return html`<p class="bad">${icon('warn')}<span>${t.signInNeeded}</span></p>`;
     if (test === null) return html`<p>${t.testNever}</p>`;
     if (test.result === 'ok') {
       return html`<p class="good">${icon('check')}<span>${t.testOk(since(test.at))}</span></p>`;
     }
-    const why = test.result === 'rejected' ? t.why.rejected : t.why.unreachable(null);
-    return html`<p class="bad">${icon('warn')}<span>${t.testBad(why, since(test.at))}</span></p>`;
+    return html`<p class="bad">
+      ${icon('warn')}<span>${t.testBad(whyNot(test), since(test.at))}</span>
+    </p>`;
   })();
   return html`<section class="tester" data-part="tester">
     <h2>${t.connection}</h2>
@@ -331,7 +410,13 @@ function tester(
       <div class="tested" ${pending && html`hidden`}>${result}</div>
       <p class="stale" ${!pending && html`hidden`}>${icon('warn')}<span>${t.testStale}</span></p>
     </div>
-    <button class="btn" form="testing" data-test ${pending && html`disabled`}>${t.test}</button>
+    ${
+      // Without a sign-in the server does not even try (D83).
+      !signInNeeded &&
+      html`<button class="btn" form="testing" data-test ${pending && html`disabled`}>
+        ${t.test}
+      </button>`
+    }
   </section>`;
 }
 
@@ -351,6 +436,7 @@ function deletion(t: Texts, saved: AccountRow, snapshot: Snapshot, path: string)
       body: html`${loses.length > 0 && html`<p>${t.delLoses(loses)}</p>`}${
           empties.length > 0 && html`<p>${t.delEmpty(empties)}</p>`
         }${reaching.length === 0 && html`<p>${t.delNoEndpoint}</p>`}
+        ${saved.auth === 'google' && html`<p>${googleRevoke(t)}</p>`}
         <p>${t.delFinal}</p>`,
       action: `${path}/delete`,
       verb: t.delAccount,
@@ -360,7 +446,7 @@ function deletion(t: Texts, saved: AccountRow, snapshot: Snapshot, path: string)
 function whatHappens(t: Texts, clients: readonly string[]): SafeHtml {
   return html`<section>
     <h2>${t.addWhat}</h2>
-    <p>${t.addTest}</p>
+    <p class="if-password">${t.addTest}</p>
     <p><b>${t.addMcp}</b> ${t.addMcpTail} ${clients.length > 0 && t.addLive(clients)}</p>
     <p>${t.addOthers}</p>
   </section>`;

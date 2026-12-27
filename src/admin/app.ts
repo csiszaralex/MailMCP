@@ -10,17 +10,20 @@ import {
   accountRevision,
   endpointRevision,
   normalizeAccount,
+  type AccountInput,
   type FieldError,
   type Registry,
 } from '../config/registry.js';
 import { effectiveLevel } from '../config/levels.js';
+import { GoogleError, sameMailbox, type GoogleSignIn } from '../google/oauth.js';
 import { BUILT_IN_ENDPOINT_KEY, type Endpoint } from '../config/snapshot.js';
-import type { AccessLevel, CredentialLookup, Secret } from '../config/types.js';
+import type { AccessLevel, AuthMethod, CredentialLookup, Secret } from '../config/types.js';
 import { html } from '../html.js';
 import { clientIp } from '../http/client-ip.js';
 import type { Fields } from '../http/form-body.js';
 import { errorClass, type HttpErrorLogger } from '../log.js';
-import { testSaved, type ConnectionTester } from '../mail/connection-test.js';
+import { testSaved, type ConnectionTester, type TestOutcome } from '../mail/connection-test.js';
+import type { AccountRow } from '../store/config-store.js';
 import {
   accountToTest,
   byFormField,
@@ -28,12 +31,21 @@ import {
   inputOf,
   NEW_ACCOUNT,
   readValues,
+  sameValues,
+  signsInWithGoogle,
   testRecord,
   valuesOf,
   whyNot,
+  type AccountValues,
 } from './account-form.js';
 import { clientName } from './client-names.js';
 import { formLimit, formParser, localPath } from './forms.js';
+import {
+  CALLBACK_PATH,
+  googleErrorText,
+  type GoogleSignInClient,
+  type SignInTarget,
+} from './google-sign-in.js';
 import {
   describeChange,
   levelOf,
@@ -44,14 +56,15 @@ import {
   writeLevel,
   type LevelTarget,
 } from './level-changes.js';
-import type { AdminLogger } from './log.js';
+import type { AdminGoogleRecord, AdminLogger } from './log.js';
 import { accountPage, type AccountView } from './pages/account.js';
 import { endpointPage, readEndpoint, type EndpointView } from './pages/endpoint.js';
+import { googleCallbackPage } from './pages/google-callback.js';
 import { layout, type Flash, type PageContext } from './pages/layout.js';
 import { overviewPage } from './pages/overview.js';
 import { errorTexts } from './pages/parts.js';
 import { signInPage, type SignInError } from './pages/sign-in.js';
-import { AdminCookies, requestRules, securityHeaders } from './security.js';
+import { AdminCookies, requestRules, securityHeaders, type PageSecurity } from './security.js';
 import { SessionStore, type Session } from './session.js';
 import { languageFrom, texts } from './texts/index.js';
 
@@ -66,6 +79,8 @@ export interface AdminDeps {
   tester: Pick<ConnectionTester, 'test'>;
   /** The mail layer's own, for testing what is saved. */
   credentialFor: CredentialLookup;
+  /** Undefined if Google sign-in is not set up (D76): then no page offers it. */
+  google: GoogleSignInClient | undefined;
   behindProxy: boolean;
   /** The connection's peer address; injected so tests need no real Node server. */
   remoteAddress: (c: Context) => string | undefined;
@@ -78,6 +93,7 @@ interface AdminEnv {
   Variables: {
     /** The fields of a POST; empty for a GET. */
     form: Fields;
+    page: PageSecurity;
     /** Both are set by the session check: read them only in the routes after it. */
     session: Session;
     sessionId: string;
@@ -93,6 +109,7 @@ const UNDO_TOKEN_BYTES = 16;
 const STATIC_FILES = {
   'site.css': 'text/css; charset=utf-8',
   'site.js': 'text/javascript; charset=utf-8',
+  'google-callback.js': 'text/javascript; charset=utf-8',
   'favicon.svg': 'image/svg+xml',
 } as const;
 
@@ -122,13 +139,18 @@ function themeFrom(cookie: string | undefined): PageContext['theme'] {
  * a parsed form.
  */
 export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
-  const { adminUrl, log, registry } = deps;
+  const { adminUrl, google, log, registry } = deps;
+  const redirectUri = `${adminUrl.origin}${CALLBACK_PATH}`;
   const cookies = new AdminCookies(adminUrl);
   const sessions = new SessionStore(deps.clock);
 
   const ipOf = (c: Context): string =>
     clientIp(c.req.header('x-forwarded-for'), deps.remoteAddress(c), deps.behindProxy);
 
+  const looksOf = (c: Context): Pick<PageContext, 't' | 'language' | 'theme'> => {
+    const language = languageFrom(getCookie(c, 'lang'));
+    return { t: texts[language], language, theme: themeFrom(getCookie(c, 'theme')) };
+  };
   /** Renders a page in the browser's language and theme. */
   const render = (
     c: Context,
@@ -136,15 +158,9 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     status: ContentfulStatusCode,
     flash: Flash | null,
   ): Response => {
-    const language = languageFrom(getCookie(c, 'lang'));
-    const { pathname, search } = new URL(c.req.url);
-    const ctx: PageContext = {
-      t: texts[language],
-      language,
-      theme: themeFrom(getCookie(c, 'theme')),
-      path: `${pathname}${search}`,
-      flash,
-    };
+    // Without the query: no page rendered here reads one, and it may hold a code from Google.
+    const path = new URL(c.req.url).pathname;
+    const ctx: PageContext = { ...looksOf(c), path, flash };
     return c.html(page(ctx), status);
   };
   /** A page for a signed-in browser, with the message that was left for it. */
@@ -192,20 +208,34 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     c: AdminContext,
     key: string | null,
     refused: Partial<AccountView> = {},
+    status: ContentfulStatusCode = refused.errors === undefined ? 200 : 422,
   ): Response => {
     const snapshot = registry.current();
     const saved = snapshot.accounts.find((account) => account.key === key);
     if (key !== null && saved === undefined) return missing(c);
+    const isGoogleSetUp = google !== undefined;
+    const fresh: AccountValues = { ...NEW_ACCOUNT, auth: isGoogleSetUp ? 'google' : 'password' };
     const view: AccountView = {
       saved,
-      values: saved === undefined ? NEW_ACCOUNT : valuesOf(saved),
+      values: saved === undefined ? fresh : valuesOf(saved),
       revision: saved === undefined ? undefined : accountRevision(saved),
       snapshot,
       clients: signedIn(registry.liveGrants(BUILT_IN_ENDPOINT_KEY)),
+      google: isGoogleSetUp,
       now: deps.clock(),
       ...refused,
     };
-    return show(c, (ctx) => accountPage(ctx, view), refused.errors === undefined ? 200 : 422);
+    if (isGoogleSetUp) c.var.page.hasGoogleButton = true;
+    return show(c, (ctx) => accountPage(ctx, view), status);
+  };
+  const accountPath = (key: string | null): string =>
+    `/accounts/${key === null ? 'new' : encodeURIComponent(key)}`;
+  /** With what a failed Google sign-in left for this page, once. */
+  const openAccount = (c: AdminContext, key: string | null): Response => {
+    const { draft } = c.var.session;
+    if (draft?.accountKey !== key) return showAccount(c, key);
+    c.var.session.draft = null;
+    return showAccount(c, key, draft.view, 200);
   };
 
   /**
@@ -214,7 +244,123 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
    */
   const signedOut = (c: AdminContext): boolean => sessions.get(c.var.sessionId) === undefined;
 
-  /** Adds an account (key null) or saves one; the order of the steps is D56 and D67. */
+  /** The end of every save of an account: its message, and back to the overview. */
+  const leaveSaved = (
+    c: AdminContext,
+    /** As it was before; undefined for a new one. */
+    saved: AccountRow | undefined,
+    account: AccountInput,
+    key: string,
+    outcome: TestOutcome | null,
+  ): Response => {
+    const { session } = c.var;
+    const t = textsOf(c);
+    session.held.clear();
+    // An older sign-in of this session may have failed meanwhile.
+    session.draft = null;
+    const changed = saved === undefined ? [`:${key}`] : [];
+    let text = saved === undefined ? t.tAdded(account.name) : t.tSaved(account.name);
+    if (saved !== undefined && saved.limit !== account.limit) {
+      text += ` ${t.tLimitNow(t.levels[rankOf(account.limit)] ?? '')}`;
+      const moved = movedByLimit(registry.current(), saved.key, saved.limit, account.limit);
+      changed.push(`:${saved.key}`, ...moved.map((endpoint) => `${endpoint.key}:${saved.key}`));
+    }
+    if (outcome === null) session.flash = { text, changed };
+    else if (outcome.result === 'ok') session.flash = { tone: 'ok', text, changed };
+    else session.flash = { tone: 'bad', text: t.tAnyway(account.name), changed };
+    return c.redirect('/', 303);
+  };
+
+  /** Sends the browser to Google. The target must have been checked. */
+  const goToGoogle = (
+    c: AdminContext,
+    client: GoogleSignInClient,
+    target: SignInTarget,
+  ): Response => {
+    const { session } = c.var;
+    session.draft = null;
+    const { state, codeChallenge } = session.signIn.begin(target);
+    const loginHint = target.account.username;
+    const url = client.authorizationUrl({ redirectUri, state, codeChallenge, loginHint });
+    return c.redirect(url.href, 303);
+  };
+
+  /** The browser is back from Google: checks the sign-in (D82), tries it and saves the account. */
+  const finishSignIn = async (c: AdminContext, client: GoogleSignInClient): Promise<Response> => {
+    const { form, session } = c.var;
+    const t = textsOf(c);
+    const taken = session.signIn.take(form.state ?? '');
+    if (taken === undefined) {
+      log({ event: 'google_sign_in_failed', target: null, reason: 'state' });
+      session.flash = { tone: 'bad', text: t.googleExpired };
+      return c.redirect('/', 303);
+    }
+    const { target, codeVerifier } = taken;
+    const { accountKey, values, account, revision } = target;
+    const savedNow = (): AccountRow | undefined =>
+      registry.current().accounts.find(({ key }) => key === accountKey);
+    const leaveDraft = (view: Partial<AccountView>): Response => {
+      session.draft = { accountKey, view };
+      return c.redirect(accountPath(accountKey), 303);
+    };
+    const keepForm = (view: Partial<AccountView>): Response => {
+      const saved = savedNow();
+      // A plain "sign in again" has no edits to lose.
+      const unsaved = saved === undefined || !sameValues(values, valuesOf(saved));
+      return leaveDraft({ values, revision, unsaved, ...view });
+    };
+    const fail = (reason: AdminGoogleRecord['reason'], refused: string): Response => {
+      log({ event: 'google_sign_in_failed', target: accountKey, reason });
+      return keepForm({ refused });
+    };
+
+    if (codeVerifier === undefined) return fail('state', t.googleExpired);
+    const { code, error } = form;
+    if (code === undefined || error !== undefined) return fail('denied', t.googleDenied);
+
+    let signIn: GoogleSignIn | GoogleError;
+    try {
+      signIn = await client.exchange({ code, codeVerifier, redirectUri });
+    } catch (err) {
+      if (!(err instanceof GoogleError)) throw err;
+      signIn = err;
+    }
+    if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
+    if (signIn instanceof GoogleError) {
+      return fail(signIn.reason, googleErrorText(t, signIn.reason));
+    }
+    if (!sameMailbox(signIn.email, account.username)) {
+      return fail('other_account', t.googleOther(signIn.email, account.username));
+    }
+
+    const tested = accountToTest(account, 'google');
+    const { accessToken, refreshToken } = signIn;
+    const outcome = await deps.tester.test(tested, { accessToken, fresh: true });
+    if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
+    const why = whyNot(t, outcome, tested);
+    if (why !== undefined) return fail('test', why);
+
+    const saved = savedNow();
+    const secret: Secret = { auth: 'google', value: refreshToken };
+    const test = testRecord(outcome, deps.clock());
+    // Checks everything again: the owner was away for up to SIGN_IN_MS.
+    const result = registry.saveAccount(accountKey, account, secret, test, revision);
+    if (!result.ok) {
+      const { errors } = result;
+      // The page of an account that is gone says so by itself.
+      if (errors.key === 'invalid') return c.redirect(accountPath(accountKey), 303);
+      // Changed meanwhile: the edits are dropped, as in saveAccount.
+      if (errors.key !== undefined) return leaveDraft({ errors: errorTexts(t, errors) });
+      return keepForm({ errors: byFormField(errorTexts(t, errors)) });
+    }
+    logChange('google_signed_in', result.value, result.changed);
+    return leaveSaved(c, saved, account, result.value, outcome);
+  };
+
+  /**
+   * Adds an account (key null) or saves one; the order of the steps is D56 and D67. In Google mode a
+   * save that needs a new sign-in leads to Google instead, and finishSignIn does the rest.
+   */
   const saveAccount = async (c: AdminContext, key: string | null): Promise<Response> => {
     const { form, session } = c.var;
     const t = textsOf(c);
@@ -227,21 +373,28 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     // Undefined would skip the check, so an edit without a revision is one of no known version.
     const revision = key === null ? undefined : (form.revision ?? '');
 
-    const typed = form.password ?? '';
-    const held = typed === '' ? session.held.find(form.held, key, connection) : undefined;
+    const byGoogle = google !== undefined && signsInWithGoogle(values);
+    // Google mode hides the password field, so what was typed there before does not count.
+    const typed = byGoogle ? '' : (form.password ?? '');
+    const held =
+      typed === '' && !byGoogle ? session.held.find(form.held, key, connection) : undefined;
     const password = typed === '' ? held?.password : typed;
     const secret: Secret | undefined =
       password === undefined ? undefined : { auth: 'password', value: password };
     // The page said that the password is remembered. Falling back to the saved one would look like
     // a save of the typed one.
-    const forgotten = password === undefined && (form.held ?? '') !== '';
+    const forgotten = !byGoogle && password === undefined && (form.held ?? '') !== '';
+    // A blank password keeps the saved one, but a Google account has none.
+    const switchesBack = saved?.auth === 'google' && values.auth === 'password';
     let outcome = held?.outcome ?? null;
     let testedAt = held?.testedAt ?? null;
 
-    const review = (): Record<string, FieldError> => ({
+    const reviewWith = (newSecret: AuthMethod | undefined): Record<string, FieldError> => ({
       ...formErrors,
-      ...registry.checkAccount(key, input, secret?.auth, revision),
+      ...(switchesBack && newSecret === undefined && { password: 'required' }),
+      ...registry.checkAccount(key, input, newSecret, revision),
     });
+    const review = (): Record<string, FieldError> => reviewWith(secret?.auth);
     const refuse = (errors: Record<string, FieldError>, failed?: string): Response => {
       if (errors.key !== undefined) {
         // Gone, or changed meanwhile: then the edits are dropped, because saving them again would
@@ -261,9 +414,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
         heldId = session.held.hold(kept).id;
       }
       // Without the password: a changed connection needs it, and then a blank field keeps nothing.
-      const left = gone
-        ? registry.checkAccount(key, input, undefined, revision).password
-        : undefined;
+      const left = gone ? reviewWith(undefined).password : undefined;
       const texts = byFormField(
         errorTexts(t, left === undefined ? errors : { ...errors, password: left }),
       );
@@ -280,38 +431,40 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
       });
     };
 
+    if (google !== undefined && byGoogle) {
+      const needsSignIn =
+        saved?.auth !== 'google' ||
+        form.signin !== undefined ||
+        reviewWith(undefined).password !== undefined;
+      if (needsSignIn) {
+        const refused = reviewWith('google');
+        if (Object.keys(refused).length > 0) return refuse(refused);
+        return goToGoogle(c, google, { accountKey: key, values, account, revision });
+      }
+    }
+
     const errors = review();
     if (forgotten || Object.keys(errors).length > 0) return refuse(errors);
 
     const anyway = form.anyway !== undefined;
     if (password !== undefined && !(anyway && outcome !== null)) {
-      outcome = await deps.tester.test(accountToTest(account), { password });
+      const tested = accountToTest(account, 'password');
+      outcome = await deps.tester.test(tested, { password });
       testedAt = deps.clock();
       if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
       const later = review();
       if (Object.keys(later).length > 0) return refuse(later);
-      const failed = whyNot(t, outcome, account);
+      const failed = whyNot(t, outcome, tested);
       if (failed !== undefined && !anyway) return refuse({}, failed);
     }
 
     const test = outcome === null ? null : testRecord(outcome, testedAt ?? deps.clock());
     const result = registry.saveAccount(key, input, secret, test, revision);
     if (!result.ok) return refuse(result.errors);
-    session.held.clear();
 
     const action = key === null ? 'account_added' : 'account_saved';
     if (result.changed.length > 0) logChange(action, result.value, result.changed);
-    const changed = key === null ? [`:${result.value}`] : [];
-    let text = key === null ? t.tAdded(account.name) : t.tSaved(account.name);
-    if (saved !== undefined && saved.limit !== account.limit) {
-      text += ` ${t.tLimitNow(t.levels[rankOf(account.limit)] ?? '')}`;
-      const moved = movedByLimit(registry.current(), saved.key, saved.limit, account.limit);
-      changed.push(`:${saved.key}`, ...moved.map((endpoint) => `${endpoint.key}:${saved.key}`));
-    }
-    if (outcome === null) session.flash = { text, changed };
-    else if (outcome.result === 'ok') session.flash = { tone: 'ok', text, changed };
-    else session.flash = { tone: 'bad', text: t.tAnyway(account.name), changed };
-    return c.redirect('/', 303);
+    return leaveSaved(c, saved, account, result.value, outcome);
   };
 
   /** A stored endpoint by its key: /mcp is built in, so it has no page. */
@@ -443,12 +596,35 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     return c.redirect(localPath(c.var.form.back, adminUrl.origin), 303);
   });
 
-  app.use('*', async (c: AdminContext, next) => {
+  /** Puts the session of the request into c.var; false if there is none. */
+  const openSession = (c: AdminContext): boolean => {
     const id = cookies.sessionId(c);
     const session = sessions.get(id);
-    if (id === undefined || session === undefined) return c.redirect(SIGN_IN_PATH, 303);
+    if (id === undefined || session === undefined) return false;
     c.set('session', session);
     c.set('sessionId', id);
+    return true;
+  };
+
+  // Before the session check too: a browser that comes from Google does not send the cookie, because
+  // it is SameSite=Strict. The page only sends the values on, and its POST has the cookie (D80).
+  app.get(CALLBACK_PATH, (c) => {
+    const fields = ['code', 'state', 'error'].flatMap((name): [string, string][] => {
+      const value = c.req.query(name);
+      return value === undefined ? [] : [[name, value]];
+    });
+    if (fields.length === 0) return c.redirect('/', 303);
+    c.var.page.hasSecretAddress = true;
+    return c.html(googleCallbackPage(looksOf(c), fields));
+  });
+  app.post(CALLBACK_PATH, (c) => {
+    // The sign-in under way went with its session, so it has to be started again.
+    if (!openSession(c)) return showSignIn(c, { kind: 'google' }, 422);
+    return google === undefined ? c.redirect('/', 303) : finishSignIn(c, google);
+  });
+
+  app.use('*', async (c: AdminContext, next) => {
+    if (!openSession(c)) return c.redirect(SIGN_IN_PATH, 303);
     await next();
     return undefined;
   });
@@ -462,7 +638,12 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
   app.get('/', (c) => {
     const snapshot = registry.current();
     const clients = new Map(snapshot.endpoints.map(({ key }) => [key, registry.liveGrants(key)]));
-    return show(c, (ctx) => overviewPage(ctx, { snapshot, clients, now: deps.clock() }));
+    const isGoogleSetUp = google !== undefined;
+    if (isGoogleSetUp && snapshot.accounts.some(({ signInNeeded }) => signInNeeded)) {
+      c.var.page.hasGoogleButton = true;
+    }
+    const view = { snapshot, clients, now: deps.clock(), google: isGoogleSetUp };
+    return show(c, (ctx) => overviewPage(ctx, view));
   });
 
   app.post('/endpoints/:key/access/:accountKey', (c) =>
@@ -480,10 +661,24 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
   });
 
   // Before the routes with a key.
-  app.get('/accounts/new', (c) => showAccount(c, null));
+  app.get('/accounts/new', (c) => openAccount(c, null));
   app.post('/accounts/new', (c) => saveAccount(c, null));
-  app.get('/accounts/:key', (c) => showAccount(c, c.req.param('key')));
+  app.get('/accounts/:key', (c) => openAccount(c, c.req.param('key')));
   app.post('/accounts/:key', (c) => saveAccount(c, c.req.param('key')));
+  /** From the overview, so with what is saved; the page of the account posts its form instead. */
+  app.post('/accounts/:key/sign-in', (c) => {
+    const key = c.req.param('key');
+    const saved = registry.current().accounts.find((row) => row.key === key);
+    if (saved === undefined) return missing(c);
+    // Its page says why there is no way to Google.
+    if (google === undefined || saved.auth !== 'google') return c.redirect(accountPath(key), 303);
+    return goToGoogle(c, google, {
+      accountKey: key,
+      values: valuesOf(saved),
+      account: normalizeAccount(saved),
+      revision: accountRevision(saved),
+    });
+  });
   app.post('/accounts/:key/test', async (c) => {
     const key = c.req.param('key');
     // The credential of this very object, tried with its own servers; the result is only stored if
@@ -493,12 +688,13 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     const outcome = await testSaved(deps.tester, account, deps.credentialFor);
     if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
     if (!registry.current().mailAccounts.has(key)) return missing(c);
-    const back = `/accounts/${encodeURIComponent(key)}`;
+    const back = accountPath(key);
     // Says nothing about the connection, so no result is stored: the account is marked (D83).
     if (outcome.result === 'login_required') return c.redirect(back, 303);
 
     const t = textsOf(c);
-    const why = whyNot(t, outcome, account);
+    const isFromGoogle = outcome.result === 'unreachable' && outcome.server === 'google';
+    const why = isFromGoogle && google === undefined ? t.googleNotSet : whyNot(t, outcome, account);
     c.var.session.flash =
       why === undefined
         ? { tone: 'ok', text: t.tTestOk(account.name) }

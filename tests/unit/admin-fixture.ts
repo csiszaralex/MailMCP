@@ -5,7 +5,7 @@ import { totpAt } from '../../src/auth/totp.js';
 import type { Account } from '../../src/config/types.js';
 import type { GoogleOAuth } from '../../src/google/oauth.js';
 import { GoogleTokens } from '../../src/google/tokens.js';
-import type { HttpErrorRecord } from '../../src/log.js';
+import type { GoogleRecord, HttpErrorRecord } from '../../src/log.js';
 import type { ConnectionTester, TestOutcome } from '../../src/mail/connection-test.js';
 import { credentialLookup } from '../../src/mail/credentials.js';
 import {
@@ -47,6 +47,8 @@ export interface AdminTest {
   tester: FakeTester;
   records: AdminLogRecord[];
   httpErrors: HttpErrorRecord[];
+  /** What GoogleTokens logged. */
+  googleRecords: GoogleRecord[];
   /** The peer address of the next requests. */
   setIp: (ip: string) => void;
   /** With the Host of the admin and, for a POST, its Origin. */
@@ -103,12 +105,13 @@ export function createAdminTest(
   own: {
     main?: TestApp;
     tester?: Pick<ConnectionTester, 'test'>;
-    oauth?: Pick<GoogleOAuth, 'refresh'>;
+    oauth?: Pick<GoogleOAuth, 'authorizationUrl' | 'exchange' | 'refresh'>;
   } = {},
 ): AdminTest {
   const main = own.main ?? createTestApp();
   const records: AdminLogRecord[] = [];
   const httpErrors: HttpErrorRecord[] = [];
+  const googleRecords: GoogleRecord[] = [];
   const credentials = credentialsFor(main.store, main.now, 'admin');
   const tester: FakeTester = { logins: [], answer: () => ({ result: 'ok' }) };
   let ip = CLIENT_IP;
@@ -117,7 +120,9 @@ export function createAdminTest(
     registry: main.registry,
     adminUrl,
     clock: main.now,
-    log: () => undefined,
+    log: (record) => {
+      googleRecords.push(record);
+    },
   });
   const app = createAdminApp({
     adminUrl,
@@ -132,6 +137,7 @@ export function createAdminTest(
       },
     },
     credentialFor: credentialLookup(main.registry, googleTokens),
+    google: own.oauth,
     behindProxy,
     remoteAddress: () => ip,
     log: (record) => {
@@ -169,6 +175,7 @@ export function createAdminTest(
     tester,
     records,
     httpErrors,
+    googleRecords,
     setIp: (next) => {
       ip = next;
     },

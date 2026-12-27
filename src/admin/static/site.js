@@ -86,6 +86,11 @@ on('submit', 'form[data-live]', async (form, e) => {
       location.reload();
       return;
     }
+    // The CSP of this page was made without a way to Google, so a swapped-in button would do nothing.
+    if ($('[data-google]', next) && !$('[data-google]')) {
+      location.reload();
+      return;
+    }
     form.closest('dialog')?.close();
     if (back) document.getElementById(back).hidePopover();
     // Rows came, went or changed their URL.
@@ -100,7 +105,7 @@ on('submit', 'form[data-live]', async (form, e) => {
     showToast($('.toasts .toast', next));
     const focus = back
       ? $(`[popovertarget="${back}"]`)
-      : ($('.board .cell.changed') ?? $('[data-test]'));
+      : ($('.board .cell.changed') ?? $('[data-test]') ?? $('[data-part="google"] button'));
     focus?.focus({ preventScroll: true });
     refresh?.();
   } catch {
@@ -174,7 +179,9 @@ const setBar = (el, own, limit) =>
 const refresh =
   form &&
   (() => {
-    const plain = [...form.elements].filter((el) => el.name && el.type !== 'hidden');
+    const plain = [...form.elements].filter(
+      (el) => el.name && el.type !== 'hidden' && el.type !== 'submit',
+    );
     const changed = (el) =>
       el.type === 'radio' || el.type === 'checkbox'
         ? el.checked !== el.defaultChecked
@@ -190,16 +197,22 @@ const refresh =
     if ('kind' in form.dataset) {
       // Against the saved details, which are also the tested ones: every save with other details runs a new test.
       const server = form.elements.kind.value === 'server';
+      // Without data-auth there is no choice of a method.
+      const google = !server && 'auth' in form.dataset && form.elements.auth.value === 'google';
       const moved =
         form.elements.kind.value !== form.dataset.kind ||
         $$('[data-identity]', form).some(
           (el) => (server || !el.closest('.if-server')) && el.value.trim() !== el.dataset.saved,
         );
-      // A `held` field stands for a typed password that waits on the server.
-      const stale = moved || form.elements.password.value !== '' || 'held' in form.elements;
+      // A `held` field stands for a typed password that waits on the server. Google mode uses neither.
+      const switched = 'auth' in form.dataset && google !== (form.dataset.auth === 'google');
+      const typed = !google && (form.elements.password.value !== '' || 'held' in form.elements);
+      const stale = moved || switched || typed;
       for (const el of $$('.tested')) el.hidden = stale;
       for (const el of $$('.tester .stale, .state .stale')) el.hidden = !stale;
-      $('[data-test]').disabled = stale;
+      if ($('[data-test]')) $('[data-test]').disabled = stale;
+      for (const el of $$('[data-go]', form)) el.hidden = !(google && moved);
+      for (const el of $$('[data-stay]', form)) el.hidden = google && moved;
       if ($('.again', form)) {
         $('.again', form).hidden = !moved;
         $('.keep', form).hidden = moved;
@@ -259,7 +272,7 @@ if (form) {
     go = then;
     $('#leave').showModal();
   };
-  on('click', 'a[href]:not([data-discard])', (a, e) => {
+  on('click', 'a[href]:not([data-discard], [target])', (a, e) => {
     if (!e.ctrlKey && !e.metaKey && !e.shiftKey) ask(e, () => location.assign(a.href));
   });
   on('submit', '.top form', (f, e) => {
