@@ -2,7 +2,6 @@ import { join } from 'node:path';
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { GrantStore } from './grant-store.js';
 import { changedOne, int, intOrNull } from './rows.js';
-import { createVersion1, inTransaction, openRaw, schemaVersion } from './schema.js';
 
 export type { GrantRow, TokenKind } from './grant-store.js';
 
@@ -20,7 +19,6 @@ export const FAILURE_WINDOW_MS = 15 * 60_000;
 
 /** Adds the login failures and the used TOTP steps to the grants (D27). */
 export class Store extends GrantStore {
-  private readonly db: DatabaseSync;
   private readonly insertFailureStmt: StatementSync;
   private readonly pruneFailuresStmt: StatementSync;
   private readonly countFailuresStmt: StatementSync;
@@ -32,7 +30,6 @@ export class Store extends GrantStore {
 
   constructor(db: DatabaseSync) {
     super(db);
-    this.db = db;
     this.insertFailureStmt = db.prepare('INSERT INTO login_failures (ip, at) VALUES (?, ?)');
     this.pruneFailuresStmt = db.prepare('DELETE FROM login_failures WHERE at < ?');
     this.countFailuresStmt = db.prepare('SELECT COUNT(*) AS n FROM login_failures WHERE at >= ?');
@@ -49,28 +46,6 @@ export class Store extends GrantStore {
        WHERE NOT EXISTS (SELECT 1 FROM totp_steps WHERE step >= ?)`,
     );
     this.pruneStepsStmt = db.prepare('DELETE FROM totp_steps WHERE at < ?');
-  }
-
-  /**
-   * Opens (and on first use creates) a database of version 1; ':memory:' gives a private in-memory
-   * one. The server stays on version 1 until its accounts move into the database.
-   */
-  static open(path: string): Store {
-    const db = openRaw(path);
-    try {
-      // The version is read under the write lock, so two processes cannot both create the schema.
-      inTransaction(db, () => {
-        if (schemaVersion(db, 1) === 0) createVersion1(db);
-      });
-      return new Store(db);
-    } catch (err) {
-      db.close();
-      throw err;
-    }
-  }
-
-  close(): void {
-    this.db.close();
   }
 
   recordLoginFailure(ip: string, at: number): void {

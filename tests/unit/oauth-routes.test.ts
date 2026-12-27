@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as z from 'zod';
@@ -14,8 +15,8 @@ import { parseJsonText } from '../../src/boundary.js';
 import { buildSnapshot } from '../../src/config/snapshot.js';
 import type { AuthEventRecord } from '../../src/log.js';
 import { registerOAuthRoutes } from '../../src/http/oauth-routes.js';
-import { Store } from '../../src/store/store.js';
 import { accountRow, endpointRow } from './config-row-fixture.js';
+import { openTestStore } from './store-fixture.js';
 
 /** 15 seconds into a 30 second TOTP step, so a few seconds of test time stay in the same step. */
 const START = 1_800_000_015_000;
@@ -52,17 +53,17 @@ const TokenBody = z.object({
   refresh_token: z.string(),
 });
 
-const open: Store[] = [];
+const open: DatabaseSync[] = [];
 /** The auth events of the app the last setup() built. */
 const logged: AuthEventRecord[] = [];
 
 afterEach(() => {
-  for (const store of open.splice(0)) store.close();
+  for (const db of open.splice(0)) db.close();
 });
 
 function setup(): Hono {
-  const store = Store.open(':memory:');
-  open.push(store);
+  const { db, store } = openTestStore();
+  open.push(db);
   const clock = (): number => START;
   logged.length = 0;
   const log = (record: AuthEventRecord): void => {

@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import type { Hono } from 'hono';
 import { CimdResolver } from '../../src/auth/cimd.js';
 import { AuthorizationFlow, endpointLookup } from '../../src/auth/flow.js';
@@ -60,7 +61,8 @@ export interface TestApp {
   registry: Registry;
   flow: AuthorizationFlow;
   tokens: TokenService;
-  store: Store;
+  /** Close it when the test is done. */
+  db: DatabaseSync;
   /** The injected clock's current time in milliseconds. */
   now: () => number;
   advance: (ms: number) => void;
@@ -142,7 +144,7 @@ export function createTestApp(
     registry,
     flow,
     tokens,
-    store,
+    db,
     now: clock,
     advance: (ms) => {
       time += ms;

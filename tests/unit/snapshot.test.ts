@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { BUILT_IN_ENDPOINT_KEY, buildSnapshot } from '../../src/config/snapshot.js';
+import {
+  BUILT_IN_ENDPOINT_KEY,
+  buildSnapshot,
+  goneConnectionKeys,
+} from '../../src/config/snapshot.js';
 import type { Account } from '../../src/config/types.js';
 import { connectionKeyOf } from '../../src/store/secret-box.js';
 import { accountRow, endpointRow } from './config-row-fixture.js';
@@ -8,6 +12,28 @@ const PUBLIC_URL = new URL('https://mail.example.com');
 
 const levels = (accounts: readonly Account[] | undefined): string[] | undefined =>
   accounts?.map((a) => `${a.key}:${a.level}`);
+
+describe('goneConnectionKeys', () => {
+  it('names the connections of deleted accounts and changed passwords only', () => {
+    const sealed = (first: number): Uint8Array => Uint8Array.from({ length: 40 }, () => first);
+    const row = (key: string, first: number) => accountRow(key, { sealedPassword: sealed(first) });
+    const previous = buildSnapshot(
+      [row('kept', 1), row('changed', 2), row('gone', 3)],
+      [],
+      PUBLIC_URL,
+    );
+    const current = buildSnapshot(
+      [{ ...row('kept', 1), name: 'New name', limit: 'send' }, row('changed', 4), row('new', 5)],
+      [],
+      PUBLIC_URL,
+    );
+    expect(goneConnectionKeys(previous, current)).toEqual([
+      connectionKeyOf(sealed(2)),
+      connectionKeyOf(sealed(3)),
+    ]);
+    expect(goneConnectionKeys(current, current)).toEqual([]);
+  });
+});
 
 describe('buildSnapshot', () => {
   it('the built-in endpoint reaches every account at its limit', () => {

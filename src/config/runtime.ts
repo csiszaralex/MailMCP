@@ -8,6 +8,7 @@ type Env = Readonly<Record<string, string | undefined>>;
 
 const MIN_TOTP_SECRET_BYTES = 10;
 const DEFAULT_HOST = '127.0.0.1';
+const DEFAULT_ACCOUNTS_FILE = 'accounts.yaml';
 
 export const DEFAULT_PORT = 8787;
 
@@ -37,10 +38,14 @@ export interface RuntimeConfig {
   host: string;
   port: number;
   dataDir: string;
+  /** Read at a start until its accounts are imported, which happens once (D57). */
+  accountsFile: string;
   behindProxy: boolean;
   debug: boolean;
   passwordHash: PasswordHash;
   totpSecret: Buffer;
+  /** Encrypts the mailbox passwords in the database (D55). */
+  dataKey: Buffer;
 }
 
 /**
@@ -153,10 +158,12 @@ export function loadRuntime(env: Env): RuntimeConfig {
   const host = read(env, 'MAILMCP_HOST') ?? DEFAULT_HOST;
   const port = parsePort(read(env, 'MAILMCP_PORT'));
   const dataDir = read(env, 'MAILMCP_DATA_DIR') ?? DEFAULT_DATA_DIR;
+  const accountsFile = read(env, 'MAILMCP_ACCOUNTS_FILE') ?? DEFAULT_ACCOUNTS_FILE;
   const behindProxy = parseBehindProxy(read(env, 'MAILMCP_BEHIND_PROXY'));
   const debug = parseDebug(read(env, 'MAILMCP_DEBUG'));
   const passwordHash = parseHash(required(env, 'MAILMCP_ADMIN_PASSWORD_HASH'));
   const totpSecret = parseTotpSecret(required(env, 'MAILMCP_TOTP_SECRET'));
+  const dataKey = parseDataKey(required(env, 'MAILMCP_DATA_KEY'));
 
   if (debug && !(isLoopbackHost(publicUrl.hostname) && isLoopbackHost(host))) {
     throw invalid(
@@ -164,7 +171,18 @@ export function loadRuntime(env: Env): RuntimeConfig {
     );
   }
 
-  return { publicUrl, host, port, dataDir, behindProxy, debug, passwordHash, totpSecret };
+  return {
+    publicUrl,
+    host,
+    port,
+    dataDir,
+    accountsFile,
+    behindProxy,
+    debug,
+    passwordHash,
+    totpSecret,
+    dataKey,
+  };
 }
 
 /** Where the healthcheck connects (D40). */

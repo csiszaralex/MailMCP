@@ -14,11 +14,13 @@ import { DATA_KEY_BYTES } from '../../src/store/secret-box.js';
 
 const HASH = hashPassword('correct horse battery staple');
 const SECRET = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+const DATA_KEY = Buffer.alloc(DATA_KEY_BYTES, 7).toString('base64');
 
 const BASE = {
   MAILMCP_PUBLIC_URL: 'http://127.0.0.1:8787',
   MAILMCP_ADMIN_PASSWORD_HASH: HASH,
   MAILMCP_TOTP_SECRET: SECRET,
+  MAILMCP_DATA_KEY: DATA_KEY,
 };
 
 function failure(env: Record<string, string | undefined>): MailError {
@@ -74,6 +76,8 @@ describe('loadRuntime', () => {
     expect(config.host).toBe('127.0.0.1');
     expect(config.port).toBe(8787);
     expect(config.dataDir).toBe('./data');
+    expect(config.accountsFile).toBe('accounts.yaml');
+    expect(config.dataKey).toEqual(Buffer.alloc(DATA_KEY_BYTES, 7));
     expect(config.behindProxy).toBe(false);
     expect(config.debug).toBe(false);
     expect(config.publicUrl.origin).toBe('http://127.0.0.1:8787');
@@ -87,12 +91,31 @@ describe('loadRuntime', () => {
       MAILMCP_HOST: '0.0.0.0',
       MAILMCP_PORT: '9000',
       MAILMCP_DATA_DIR: '/var/lib/mailmcp',
+      MAILMCP_ACCOUNTS_FILE: '/config/accounts.yaml',
       MAILMCP_BEHIND_PROXY: '1',
     });
     expect(config.host).toBe('0.0.0.0');
     expect(config.port).toBe(9000);
     expect(config.dataDir).toBe('/var/lib/mailmcp');
+    expect(config.accountsFile).toBe('/config/accounts.yaml');
     expect(config.behindProxy).toBe(true);
+  });
+
+  it('takes an empty accounts file variable as unset', () => {
+    // An empty path would not exist, and the server would start without accounts.
+    expect(loadRuntime({ ...BASE, MAILMCP_ACCOUNTS_FILE: '' }).accountsFile).toBe('accounts.yaml');
+  });
+
+  it('requires MAILMCP_DATA_KEY and never quotes it', () => {
+    for (const missing of [undefined, '']) {
+      const err = failure({ ...BASE, MAILMCP_DATA_KEY: missing });
+      expect(err.code).toBe('config_invalid');
+      expect(err.message).toBe('MAILMCP_DATA_KEY is required.');
+    }
+    const short = DATA_KEY.slice(4);
+    const err = failure({ ...BASE, MAILMCP_DATA_KEY: short });
+    expect(err.message).toContain('MAILMCP_DATA_KEY must be 32 bytes in base64.');
+    expect(err.message).not.toContain(short);
   });
 
   it('rejects a missing or empty public url and names the variable', () => {
@@ -259,6 +282,13 @@ describe('loadHealthTarget', () => {
   it('keeps the port of the public url in the host header', () => {
     expect(loadHealthTarget({ MAILMCP_PUBLIC_URL: 'http://127.0.0.1:8787' }).hostHeader).toBe(
       '127.0.0.1:8787',
+    );
+  });
+
+  it('health needs no data key', () => {
+    const base = { MAILMCP_PUBLIC_URL: 'https://mail.example' };
+    expect(loadHealthTarget({ ...base, MAILMCP_DATA_KEY: 'not a key' })).toEqual(
+      loadHealthTarget(base),
     );
   });
 

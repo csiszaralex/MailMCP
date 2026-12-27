@@ -1,19 +1,20 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LoginLimiter } from '../../src/auth/limiter.js';
-import { Store } from '../../src/store/store.js';
+import { openTestStore } from './store-fixture.js';
 
 const START = 1_800_000_000_000;
 const MINUTE = 60_000;
 
-const open: Store[] = [];
+const open: DatabaseSync[] = [];
 
 afterEach(() => {
-  for (const store of open.splice(0)) store.close();
+  for (const db of open.splice(0)) db.close();
 });
 
 function setup(): { limiter: LoginLimiter; setNow: (at: number) => void } {
-  const store = Store.open(':memory:');
-  open.push(store);
+  const { db, store } = openTestStore();
+  open.push(db);
   let now = START;
   return {
     limiter: new LoginLimiter(store, () => now),

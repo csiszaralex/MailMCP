@@ -19,7 +19,7 @@ import { ConfigStore } from '../../src/store/config-store.js';
 import { inTransaction, migrateFrom1, openFile } from '../../src/store/schema.js';
 import { SecretBox } from '../../src/store/secret-box.js';
 import { importRows, openDatabase, V1_COPY_NAME } from '../../src/store/startup.js';
-import { Store, storePath } from '../../src/store/store.js';
+import { storePath } from '../../src/store/store.js';
 import { openVersion1, schemaOf } from './store-fixture.js';
 
 const PUBLIC_URL = new URL('https://mail.example.com');
@@ -287,8 +287,6 @@ describe('openDatabase', () => {
     await start();
     expect(contentOf(copyPath)).toEqual(before);
     expect(JSON.stringify(before)).toContain('grant-in-wal');
-    // The phase 4 way of opening accepts it.
-    Store.open(copyPath).close();
   });
 
   it('replaces an older copy and the remains of an interrupted one', async () => {
@@ -438,6 +436,18 @@ describe('openDatabase', () => {
     const before = contentOf(storePath(dir));
     mkdirSync(accountsFile);
     expect(await failure(start())).toBe(`Cannot read ${accountsFile} (EISDIR).`);
+    expect(contentOf(storePath(dir))).toEqual(before);
+    expect(existsSync(copyPath)).toBe(false);
+  });
+
+  it('refuses a database written by a newer version and changes nothing', async () => {
+    writeFileSync(accountsFile, YAML);
+    await startOnce();
+    const db = openFile(storePath(dir));
+    db.exec('PRAGMA user_version = 3');
+    db.close();
+    const before = contentOf(storePath(dir));
+    await expect(start()).rejects.toThrow('written by a newer version (schema 3, supported 2)');
     expect(contentOf(storePath(dir))).toEqual(before);
     expect(existsSync(copyPath)).toBe(false);
   });

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CimdResolver } from '../../src/auth/cimd.js';
 import {
@@ -15,7 +16,7 @@ import { hashPassword, parsePasswordHash } from '../../src/auth/password.js';
 import { TokenGrantError, TokenService } from '../../src/auth/tokens.js';
 import { totpAt } from '../../src/auth/totp.js';
 import type { AuthEventRecord } from '../../src/log.js';
-import { Store } from '../../src/store/store.js';
+import { openTestStore } from './store-fixture.js';
 
 /** 15 seconds into a 30 second TOTP step, so a few seconds of test time stay in the same step. */
 const START = 1_800_000_015_000;
@@ -59,10 +60,10 @@ const REDIRECT = 'http://127.0.0.1:53124/callback';
 const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
 const CHALLENGE = createHash('sha256').update(VERIFIER).digest('base64url');
 
-const open: Store[] = [];
+const open: DatabaseSync[] = [];
 
 afterEach(() => {
-  for (const store of open.splice(0)) store.close();
+  for (const db of open.splice(0)) db.close();
 });
 
 interface Setup {
@@ -78,8 +79,8 @@ interface Setup {
 }
 
 function setup(): Setup {
-  const store = Store.open(':memory:');
-  open.push(store);
+  const { db, store } = openTestStore();
+  open.push(db);
   let now = START;
   const clock = (): number => now;
   const records: AuthEventRecord[] = [];

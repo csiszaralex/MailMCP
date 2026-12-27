@@ -1,24 +1,28 @@
-import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { CimdResolver } from './auth/cimd.js';
 import { AuthorizationFlow, endpointLookup } from './auth/flow.js';
 import { LoginLimiter } from './auth/limiter.js';
 import { TokenService } from './auth/tokens.js';
-import { loadConfig } from './config/load.js';
+import { Registry } from './config/registry.js';
 import { loadRuntime } from './config/runtime.js';
-import { buildSnapshot } from './config/snapshot.js';
-import type { PasswordLookup } from './config/types.js';
+import { goneConnectionKeys } from './config/snapshot.js';
 import { createApp } from './http/app.js';
 import { tlsConnector } from './imap/client.js';
 import { ImapPool } from './imap/pool.js';
-import { errorClass, stderrAuthLogger, stderrHttpErrorLogger, stderrLogger } from './log.js';
+import {
+  errorClass,
+  stderrAuthLogger,
+  stderrChangeErrorLogger,
+  stderrHttpErrorLogger,
+  stderrLogger,
+  stderrStartupLogger,
+} from './log.js';
 import { mailAccess } from './mail/access.js';
 import { tlsSmtpSender } from './smtp/sender.js';
-import { DATA_KEY_BYTES, SecretBox } from './store/secret-box.js';
-import { importRows } from './store/startup.js';
-import { Store, storePath } from './store/store.js';
+import { SecretBox } from './store/secret-box.js';
+import { openDatabase } from './store/startup.js';
+import { Store } from './store/store.js';
 
 /** How long shutdown waits for open requests and IMAP logouts before it exits anyway. */
 const SHUTDOWN_GRACE_MS = 5_000;
@@ -26,17 +30,30 @@ const SHUTDOWN_GRACE_MS = 5_000;
 const PRUNE_INTERVAL_MS = 3_600_000;
 const PRUNE_AFTER_MS = 86_400_000;
 
-const accountsFile = process.env.MAILMCP_ACCOUNTS_FILE ?? 'accounts.yaml';
-
 let runtime;
-let config;
-let store;
+let started;
+let registry: Registry;
 try {
-  // Also enforces D30: the public URL and both auth secrets are required, and MAILMCP_DEBUG
-  // (which prints mail content, D25) only starts with loopback addresses.
+  // Also enforces D30: the public URL and the auth secrets are required, and MAILMCP_DEBUG
+  // (which prints mail content, D25) only starts with loopback addresses. A missing or malformed
+  // MAILMCP_DATA_KEY stops here too, before the database is touched.
   runtime = loadRuntime(process.env);
-  config = loadConfig(await readFile(accountsFile, 'utf8'), process.env);
-  store = Store.open(storePath(runtime.dataDir));
+  const box = new SecretBox(runtime.dataKey);
+  started = await openDatabase({
+    dataDir: runtime.dataDir,
+    box,
+    accountsFile: runtime.accountsFile,
+    env: process.env,
+  });
+  registry = new Registry({
+    db: started.db,
+    box,
+    publicUrl: runtime.publicUrl,
+    clock: Date.now,
+    logError: (err) => {
+      stderrChangeErrorLogger({ event: 'change_error', error: errorClass(err) });
+    },
+  });
 } catch (err) {
   const message = err instanceof Error ? err.message : 'unknown error';
   process.stderr.write(`mailmcp: cannot start: ${message}\n`);
@@ -44,21 +61,18 @@ try {
 }
 
 const { host, port, debug } = runtime;
-// The accounts still come from the YAML at every start. The rows are never stored, so a key made
-// for this run is enough.
-const box = new SecretBox(randomBytes(DATA_KEY_BYTES));
-const rows = importRows(config, box);
-const snapshot = buildSnapshot(rows.accounts, rows.endpoints, runtime.publicUrl);
-const current = () => snapshot;
-const sealedPasswords = new Map(rows.accounts.map((row) => [row.key, row.sealedPassword]));
-const passwordFor: PasswordLookup = (account) => {
-  const sealed = sealedPasswords.get(account.key);
-  // Names nothing: ImapPool puts this text into an error the model reads.
-  if (sealed === undefined) throw new Error('No password is stored for this account.');
-  return box.openPassword(sealed, account);
-};
-const pool = new ImapPool(tlsConnector(passwordFor, debug));
-const depsFor = mailAccess(pool, tlsSmtpSender(passwordFor, debug), stderrLogger);
+const { db } = started;
+const accountCount = registry.current().accounts.length;
+if (started.imported > 0) {
+  stderrStartupLogger({ event: 'accounts_imported', accounts: started.imported });
+}
+if (started.leftoverFile) stderrStartupLogger({ event: 'accounts_file_ignored' });
+if (accountCount === 0) stderrStartupLogger({ event: 'no_accounts' });
+
+const store = new Store(db);
+const current = () => registry.current();
+const pool = new ImapPool(tlsConnector(registry.passwordFor, debug));
+const depsFor = mailAccess(pool, tlsSmtpSender(registry.passwordFor, debug), stderrLogger);
 
 const tokens = new TokenService(store, Date.now, stderrAuthLogger);
 const flow = new AuthorizationFlow({
@@ -74,7 +88,7 @@ const flow = new AuthorizationFlow({
   clock: Date.now,
   log: stderrAuthLogger,
 });
-const { app } = createApp({
+const { app, snapshotChanged } = createApp({
   publicUrl: runtime.publicUrl,
   current,
   depsFor,
@@ -86,13 +100,16 @@ const { app } = createApp({
   },
   logError: stderrHttpErrorLogger,
 });
+registry.onChange((change) => {
+  for (const key of goneConnectionKeys(change.previous, change.current)) pool.retire(key);
+  snapshotChanged();
+});
 
 const pruneTimer = setInterval(() => {
   store.pruneTokens(Date.now() - PRUNE_AFTER_MS);
 }, PRUNE_INTERVAL_MS);
 pruneTimer.unref();
 
-const accountCount = snapshot.accounts.length;
 const publicOrigin = runtime.publicUrl.origin;
 const server = serve({ fetch: app.fetch, hostname: host, port }, () => {
   process.stderr.write(
@@ -117,7 +134,8 @@ const shutdown = (): void => {
   });
   clearInterval(pruneTimer);
   void Promise.all([httpClosed, pool.closeAll()]).then(() => {
-    store.close();
+    // The store and the registry share this one handle.
+    db.close();
     process.exit(0);
   });
 };

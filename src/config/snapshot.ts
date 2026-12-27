@@ -103,3 +103,11 @@ export function buildSnapshot(
     byResource: new Map(all.map((endpoint) => [endpoint.resource, endpoint])),
   };
 }
+
+/** The connectionKeys of `previous` that no account of `current` has any more (D66). */
+export function goneConnectionKeys(previous: Snapshot, current: Snapshot): string[] {
+  const kept = new Set([...current.mailAccounts.values()].map((account) => account.connectionKey));
+  return [...previous.mailAccounts.values()]
+    .map((account) => account.connectionKey)
+    .filter((key) => !kept.has(key));
+}

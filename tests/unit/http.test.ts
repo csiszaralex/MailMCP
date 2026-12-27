@@ -29,7 +29,7 @@ function setup(publicUrl?: URL): TestApp {
 
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.close()));
-  for (const test of apps.splice(0)) test.store.close();
+  for (const test of apps.splice(0)) test.db.close();
 });
 
 async function connect(test: TestApp, path: string, token: string): Promise<Client> {
