@@ -17,11 +17,17 @@ export function storePath(dataDir: string): string {
 /** How long login failures and used TOTP steps are kept (D34). */
 export const FAILURE_WINDOW_MS = 15 * 60_000;
 
-/** Adds the login failures and the used TOTP steps to the grants (D27). */
+/** Which sign-in a failure came from (D69). */
+export type LoginSurface = 'public' | 'admin';
+
+/**
+ * Adds the login failures and the used TOTP steps to the grants (D27). It needs schema version 2,
+ * for the surface column.
+ */
 export class Store extends GrantStore {
   private readonly insertFailureStmt: StatementSync;
   private readonly pruneFailuresStmt: StatementSync;
-  private readonly countFailuresStmt: StatementSync;
+  private readonly countSurfaceFailuresStmt: StatementSync;
   private readonly countIpFailuresStmt: StatementSync;
   private readonly clearFailuresStmt: StatementSync;
   private readonly oldestIpFailureStmt: StatementSync;
@@ -30,9 +36,13 @@ export class Store extends GrantStore {
 
   constructor(db: DatabaseSync) {
     super(db);
-    this.insertFailureStmt = db.prepare('INSERT INTO login_failures (ip, at) VALUES (?, ?)');
+    this.insertFailureStmt = db.prepare(
+      'INSERT INTO login_failures (ip, surface, at) VALUES (?, ?, ?)',
+    );
     this.pruneFailuresStmt = db.prepare('DELETE FROM login_failures WHERE at < ?');
-    this.countFailuresStmt = db.prepare('SELECT COUNT(*) AS n FROM login_failures WHERE at >= ?');
+    this.countSurfaceFailuresStmt = db.prepare(
+      'SELECT COUNT(*) AS n FROM login_failures WHERE surface = ? AND at >= ?',
+    );
     this.countIpFailuresStmt = db.prepare(
       'SELECT COUNT(*) AS n FROM login_failures WHERE ip = ? AND at >= ?',
     );
@@ -48,28 +58,29 @@ export class Store extends GrantStore {
     this.pruneStepsStmt = db.prepare('DELETE FROM totp_steps WHERE at < ?');
   }
 
-  recordLoginFailure(ip: string, at: number): void {
+  recordLoginFailure(ip: string, surface: LoginSurface, at: number): void {
     this.pruneFailuresStmt.run(at - FAILURE_WINDOW_MS);
-    this.insertFailureStmt.run(ip, at);
+    this.insertFailureStmt.run(ip, surface, at);
   }
 
-  /** Failures at or after `since`, for one ip or for all of them. */
-  countLoginFailures(since: number, ip?: string): number {
+  /** Failures at or after `since`: of one ip on every surface, or of every ip on one surface. */
+  countLoginFailures(since: number, by: { ip: string } | { surface: LoginSurface }): number {
     const row =
-      ip === undefined
-        ? this.countFailuresStmt.get(since)
-        : this.countIpFailuresStmt.get(ip, since);
+      'ip' in by
+        ? this.countIpFailuresStmt.get(by.ip, since)
+        : this.countSurfaceFailuresStmt.get(by.surface, since);
     if (row === undefined) throw new Error('Store count returned no row.');
     return int(row, 'n');
   }
 
-  /** Time of the oldest failure of `ip` at or after `since`, or undefined if there is none. */
+  /** Time of the oldest failure of `ip` on any surface at or after `since`; undefined if none. */
   oldestLoginFailure(since: number, ip: string): number | undefined {
     const row = this.oldestIpFailureStmt.get(ip, since);
     if (row === undefined) throw new Error('Store oldest failure returned no row.');
     return intOrNull(row, 'oldest') ?? undefined;
   }
 
+  /** On every surface. */
   clearLoginFailures(ip: string): void {
     this.clearFailuresStmt.run(ip);
   }

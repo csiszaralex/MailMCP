@@ -12,12 +12,17 @@ afterEach(() => {
   for (const db of open.splice(0)) db.close();
 });
 
-function setup(): { limiter: LoginLimiter; setNow: (at: number) => void } {
+function setup(): {
+  limiter: LoginLimiter;
+  admin: LoginLimiter;
+  setNow: (at: number) => void;
+} {
   const { db, store } = openTestStore();
   open.push(db);
   let now = START;
   return {
-    limiter: new LoginLimiter(store, () => now),
+    limiter: new LoginLimiter(store, () => now, 'public'),
+    admin: new LoginLimiter(store, () => now, 'admin'),
     setNow: (at) => {
       now = at;
     },
@@ -90,5 +95,36 @@ describe('LoginLimiter global', () => {
     const { limiter } = setup();
     for (let i = 0; i < 20; i += 1) limiter.recordFailure('1.1.1.1');
     expect(limiter.check('1.1.1.1')).toEqual({ allowed: false, retryAfterSeconds: 900 });
+  });
+});
+
+describe('LoginLimiter on two surfaces', () => {
+  it('counts the failures of an ip on both', () => {
+    const { limiter, admin } = setup();
+    for (let i = 0; i < 3; i += 1) limiter.recordFailure('1.1.1.1');
+    for (let i = 0; i < 2; i += 1) admin.recordFailure('1.1.1.1');
+    const denied = { allowed: false, retryAfterSeconds: 900 };
+    expect(limiter.check('1.1.1.1')).toEqual(denied);
+    expect(admin.check('1.1.1.1')).toEqual(denied);
+  });
+
+  it('slows down only the surface that has the 20 failures', () => {
+    const { limiter, admin } = setup();
+    for (let i = 0; i < 20; i += 1) limiter.recordFailure(`10.0.0.${String(i)}`);
+    expect(limiter.check('9.9.9.9').allowed).toBe(true);
+    expect(limiter.check('9.9.9.9').allowed).toBe(false);
+    expect(admin.check('9.9.9.9').allowed).toBe(true);
+    expect(admin.check('9.9.9.9').allowed).toBe(true);
+  });
+
+  it('spaces the checks of each surface on its own', () => {
+    const { limiter, admin } = setup();
+    for (let i = 0; i < 20; i += 1) {
+      limiter.recordFailure(`10.0.0.${String(i)}`);
+      admin.recordFailure(`10.0.1.${String(i)}`);
+    }
+    expect(limiter.check('9.9.9.9').allowed).toBe(true);
+    expect(admin.check('9.9.9.9').allowed).toBe(true);
+    expect(admin.check('9.9.9.9').allowed).toBe(false);
   });
 });

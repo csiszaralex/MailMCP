@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as z from 'zod';
 import { CimdResolver } from '../../src/auth/cimd.js';
 import { AuthorizationFlow, endpointLookup } from '../../src/auth/flow.js';
+import { CredentialChecker } from '../../src/auth/credentials.js';
 import { LoginLimiter } from '../../src/auth/limiter.js';
 import { PAGE_HEADERS } from '../../src/auth/login-page.js';
 import { hashPassword, parsePasswordHash } from '../../src/auth/password.js';
@@ -86,10 +87,13 @@ function setup(): Hono {
     endpointFor: endpointLookup(current),
     cimd: new CimdResolver(fetchFn, clock),
     tokens,
-    limiter: new LoginLimiter(store, clock),
-    store,
-    passwordHash: PASSWORD_HASH,
-    totpSecret: TOTP_SECRET,
+    credentials: new CredentialChecker({
+      limiter: new LoginLimiter(store, clock, 'public'),
+      store,
+      passwordHash: PASSWORD_HASH,
+      totpSecret: TOTP_SECRET,
+      clock,
+    }),
     clock,
     log,
   });

@@ -11,6 +11,7 @@ import {
   type RedeemParams,
   type StartResult,
 } from '../../src/auth/flow.js';
+import { CredentialChecker } from '../../src/auth/credentials.js';
 import { LoginLimiter } from '../../src/auth/limiter.js';
 import { hashPassword, parsePasswordHash } from '../../src/auth/password.js';
 import { TokenGrantError, TokenService } from '../../src/auth/tokens.js';
@@ -70,6 +71,7 @@ interface Setup {
   flow: AuthorizationFlow;
   /** The deps of flow, for a second instance (a restarted server). */
   deps: AuthorizationFlowDeps;
+  limiter: LoginLimiter;
   /** What the server serves now, by resource; a test may change it. */
   endpoints: Map<string, { key: string; name: string | null }>;
   tokens: TokenService;
@@ -107,21 +109,26 @@ function setup(): Setup {
     [AGGREGATE, { key: 'mcp', name: null }],
     [RESOURCE, { key: 'key-1', name: 'Office mail' }],
   ]);
+  const limiter = new LoginLimiter(store, clock, 'public');
   const deps: AuthorizationFlowDeps = {
     publicUrl: PUBLIC_URL,
     endpointFor: (resource) => endpoints.get(resource),
     cimd: new CimdResolver(fetchFn, clock),
     tokens,
-    limiter: new LoginLimiter(store, clock),
-    store,
-    passwordHash: PASSWORD_HASH,
-    totpSecret: TOTP_SECRET,
+    credentials: new CredentialChecker({
+      limiter,
+      store,
+      passwordHash: PASSWORD_HASH,
+      totpSecret: TOTP_SECRET,
+      clock,
+    }),
     clock,
     log,
   };
   return {
     flow: new AuthorizationFlow(deps),
     deps,
+    limiter,
     endpoints,
     tokens,
     records,
@@ -468,7 +475,7 @@ describe('AuthorizationFlow complete', () => {
     async (_, now) => {
       const s = setup();
       const createGrant = vi.spyOn(s.tokens, 'createGrant');
-      const limiter = vi.spyOn(s.deps.limiter, 'check');
+      const limiter = vi.spyOn(s.limiter, 'check');
       const requestId = await startLogin(s);
       s.endpoints.delete(RESOURCE);
       if (now !== undefined) s.endpoints.set(RESOURCE, now);

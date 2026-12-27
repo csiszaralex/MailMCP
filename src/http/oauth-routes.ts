@@ -27,6 +27,7 @@ import {
 import { TokenGrantError, type TokenService } from '../auth/tokens.js';
 import type { Snapshot } from '../config/snapshot.js';
 import { clientIp } from './client-ip.js';
+import { FORM_TYPE, formFields, isForm, uniqueFields, type Fields } from './form-body.js';
 
 export interface OAuthRouteDeps {
   publicUrl: URL;
@@ -41,7 +42,6 @@ export interface OAuthRouteDeps {
 
 /** Both form endpoints take a few short fields; 16 KiB is far above any honest request. */
 const MAX_FORM_BYTES = 16 * 1024;
-const FORM_TYPE = 'application/x-www-form-urlencoded';
 const METADATA_HEADERS: Readonly<Record<string, string>> = { 'Access-Control-Allow-Origin': '*' };
 /** RFC 6749 5.1: token responses must not be cached. */
 const TOKEN_HEADERS: Readonly<Record<string, string>> = {
@@ -73,8 +73,6 @@ const FOREIGN_ORIGIN = "The sign-in form must be sent from this server's own pag
 const BLOCKED = 'Too many failed sign-ins. Try again later.';
 const REPEATED = 'A request parameter is repeated.';
 
-type Fields = Readonly<Record<string, string>>;
-
 /** Only the given keys, and only those present: exactOptionalPropertyTypes forbids undefined. */
 function pick<K extends string>(fields: Fields, keys: readonly K[]): Partial<Record<K, string>> {
   const out: Partial<Record<K, string>> = {};
@@ -83,29 +81,6 @@ function pick<K extends string>(fields: Fields, keys: readonly K[]): Partial<Rec
     if (value !== undefined) out[key] = value;
   }
   return out;
-}
-
-/**
- * Every parameter once, or undefined when one is repeated: RFC 6749 3.1 and 3.2 forbid a repeated
- * parameter, and which copy counts would otherwise depend on the parser.
- */
-function uniqueFields(params: URLSearchParams): Fields | undefined {
-  const seen = new Map<string, string>();
-  for (const [name, value] of params) {
-    if (seen.has(name)) return undefined;
-    seen.set(name, value);
-  }
-  // fromEntries defines own properties, so a field named __proto__ stays a plain field.
-  return Object.fromEntries(seen);
-}
-
-/** The form body's fields, parsed from the raw text so a repeated field is seen. */
-async function formFields(c: Context): Promise<Fields | undefined> {
-  return uniqueFields(new URLSearchParams(await c.req.text()));
-}
-
-function isForm(c: Context): boolean {
-  return (c.req.header('content-type') ?? '').toLowerCase().startsWith(FORM_TYPE);
 }
 
 function html(body: string, status: number, headers: Readonly<Record<string, string>>): Response {

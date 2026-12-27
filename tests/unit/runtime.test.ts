@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../../src/auth/password.js';
 import {
+  DEFAULT_ADMIN_PORT,
   DEFAULT_PORT,
   isLoopbackHost,
   loadHealthTarget,
@@ -218,6 +219,76 @@ describe('loadRuntime', () => {
     const hostErr = failure({ ...BASE, MAILMCP_HOST: '0.0.0.0', MAILMCP_DEBUG: '1' });
     expect(hostErr.message).toContain('D25');
     expect(hostErr.message).toContain('the protocol debug log only runs locally');
+  });
+});
+
+describe('loadRuntime with an admin interface', () => {
+  const ADMIN = { ...BASE, MAILMCP_ADMIN_URL: 'https://admin.example.com' };
+
+  it('has none without MAILMCP_ADMIN_URL and then ignores the port', () => {
+    expect(loadRuntime(BASE).admin).toBeUndefined();
+    for (const url of [undefined, '']) {
+      const env = { ...BASE, MAILMCP_ADMIN_URL: url, MAILMCP_ADMIN_PORT: 'abc' };
+      expect(loadRuntime(env).admin).toBeUndefined();
+    }
+  });
+
+  it('reads the url and the port', () => {
+    expect(loadRuntime(ADMIN).admin).toEqual({
+      url: new URL('https://admin.example.com'),
+      port: DEFAULT_ADMIN_PORT,
+    });
+    expect(DEFAULT_ADMIN_PORT).toBe(8788);
+    expect(loadRuntime({ ...ADMIN, MAILMCP_ADMIN_PORT: '9001' }).admin?.port).toBe(9001);
+  });
+
+  it('holds the url to the rules of the public one and names its own variable', () => {
+    for (const url of [
+      'http://admin.example.com',
+      'http://[::1]:8788',
+      'not a url',
+      'https://admin.example.com/admin',
+      'https://user:pw@admin.example.com',
+    ]) {
+      const { code, message } = failure({ ...BASE, MAILMCP_ADMIN_URL: url });
+      expect(code).toBe('config_invalid');
+      expect(message).toMatch(/^MAILMCP_ADMIN_URL must /);
+      expect(message).not.toContain('MAILMCP_PUBLIC_URL');
+      expect(message).not.toContain(url);
+    }
+    expect(failure({ ...ADMIN, MAILMCP_ADMIN_PORT: 'abc' }).message).toMatch(
+      /^MAILMCP_ADMIN_PORT must be an integer/,
+    );
+  });
+
+  it('refuses the host name of the public side; on loopback another port is enough', () => {
+    const sameName =
+      'MAILMCP_ADMIN_URL must have another host name than MAILMCP_PUBLIC_URL (on loopback another port is enough).';
+    for (const [publicUrl, url] of [
+      ['https://mail.example.com', 'https://mail.example.com'],
+      ['https://mail.example.com', 'https://mail.example.com:8443'],
+      ['http://127.0.0.1:8787', 'http://127.0.0.1:8787'],
+      ['http://127.0.0.1:8787', 'https://127.0.0.1:8787/'],
+    ]) {
+      const env = { ...BASE, MAILMCP_PUBLIC_URL: publicUrl, MAILMCP_ADMIN_URL: url };
+      expect(failure(env).message).toBe(sameName);
+    }
+    const local = 'http://127.0.0.1:8788';
+    expect(loadRuntime({ ...BASE, MAILMCP_ADMIN_URL: local }).admin?.url.origin).toBe(local);
+  });
+
+  it('refuses the port of the public side', () => {
+    const samePort = 'MAILMCP_ADMIN_PORT must be another port than MAILMCP_PORT.';
+    expect(failure({ ...ADMIN, MAILMCP_ADMIN_PORT: '8787' }).message).toBe(samePort);
+    expect(failure({ ...ADMIN, MAILMCP_PORT: '8788' }).message).toBe(samePort);
+  });
+
+  it('allows debug only with a loopback admin url too (D25)', () => {
+    const local = { ...BASE, MAILMCP_ADMIN_URL: 'http://127.0.0.1:8788', MAILMCP_DEBUG: '1' };
+    expect(loadRuntime(local).debug).toBe(true);
+    const { message } = failure({ ...ADMIN, MAILMCP_DEBUG: '1' });
+    expect(message).toContain('D25');
+    expect(message).toContain('MAILMCP_ADMIN_URL');
   });
 });
 

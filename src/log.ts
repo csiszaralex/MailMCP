@@ -1,3 +1,5 @@
+import type { AdminLogger, AdminLogRecord } from './admin/log.js';
+
 /**
  * Sanitized description of an unexpected error: its class and codes, never its message text
  * (which may carry server text). responseStatus and serverResponseCode are set by imapflow.
@@ -122,7 +124,8 @@ function writeLine(
     | HttpErrorRecord
     | StartupRecord
     | ChangeErrorRecord
-    | BackupRecord,
+    | BackupRecord
+    | AdminLogRecord,
 ): void {
   process.stderr.write(`${JSON.stringify({ time: new Date().toISOString(), ...record })}\n`);
 }
@@ -134,3 +137,4 @@ export const stderrHttpErrorLogger: HttpErrorLogger = writeLine;
 export const stderrStartupLogger: StartupLogger = writeLine;
 export const stderrChangeErrorLogger: ChangeErrorLogger = writeLine;
 export const stderrBackupLogger: BackupLogger = writeLine;
+export const stderrAdminLogger: AdminLogger = writeLine;

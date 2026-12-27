@@ -15,6 +15,7 @@ import { runCli, type CliIo } from '../../src/cli.js';
 import { parseDataKey } from '../../src/config/runtime.js';
 import { openFile } from '../../src/store/schema.js';
 import { DATA_KEY_BYTES } from '../../src/store/secret-box.js';
+import { GrantStore } from '../../src/store/grant-store.js';
 import { Store, storePath } from '../../src/store/store.js';
 import { openVersion1, openVersion2, schemaOf } from './store-fixture.js';
 
@@ -228,7 +229,7 @@ describe('tokens and the schema version', () => {
       // The connection stays open, as the running server's does.
       const server = version === 1 ? openVersion1(storePath(dir)) : openVersion2(storePath(dir));
       try {
-        new Store(server).insertGrant({
+        new GrantStore(server).insertGrant({
           id: 'grant-1',
           clientId: 'https://claude.ai/oauth/client.json',
           resource: 'http://127.0.0.1:8787/mcp/work',
@@ -245,7 +246,7 @@ describe('tokens and the schema version', () => {
         const revoke = harness([]);
         expect(await runCli(['tokens', 'revoke', 'grant-1'], revoke.io)).toBe(0);
 
-        expect(new Store(server).findGrant('grant-1')?.revokedAt).toBe(NOW);
+        expect(new GrantStore(server).findGrant('grant-1')?.revokedAt).toBe(NOW);
         expect(schemaOf(server)).toEqual(before);
       } finally {
         server.close();
