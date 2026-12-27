@@ -13,12 +13,12 @@ import {
   type Result,
 } from '../../src/config/registry.js';
 import { BUILT_IN_ENDPOINT_KEY, type Snapshot } from '../../src/config/snapshot.js';
-import type { AccessLevel, Account } from '../../src/config/types.js';
+import type { AccessLevel, Account, Secret } from '../../src/config/types.js';
 import { ConfigStore, type AccountRow } from '../../src/store/config-store.js';
 import { GrantStore } from '../../src/store/grant-store.js';
 import { DATA_KEY_BYTES, SecretBox } from '../../src/store/secret-box.js';
 import { accountRow, endpointRow } from './config-row-fixture.js';
-import { openVersion2 } from './store-fixture.js';
+import { openCurrent } from './store-fixture.js';
 
 const PUBLIC_URL = new URL('https://mail.example.com');
 const NOW = 1_000_000;
@@ -46,7 +46,7 @@ function openRegistry(): Registry {
 }
 
 beforeEach(() => {
-  db = openVersion2();
+  db = openCurrent();
   store = new ConfigStore(db);
   grants = new GrantStore(db);
   logged = [];
@@ -78,13 +78,16 @@ function endpoint(slug: string, access: Record<string, AccessLevel> = {}): Endpo
   return { slug, name: `Name ${slug}`, access: new Map(Object.entries(access)) };
 }
 
+/** An app password as the form gives it. */
+const typed = (value: string): Secret => ({ auth: 'password', value });
+
 function saved(result: Result<string>): string {
   if (!result.ok) throw new Error(`refused: ${JSON.stringify(result.errors)}`);
   return result.value;
 }
 
 const add = (id: string, overrides: Partial<AccountInput> = {}): string =>
-  saved(registry.saveAccount(null, input(id, overrides), PASSWORD, null, undefined));
+  saved(registry.saveAccount(null, input(id, overrides), typed(PASSWORD), null, undefined));
 
 const addEndpoint = (slug: string, access: Record<string, AccessLevel> = {}): string =>
   saved(registry.saveEndpoint(null, endpoint(slug, access), undefined));
@@ -196,8 +199,8 @@ describe('Registry snapshots', () => {
     expect(seen[0]?.current).toBe(registry.current());
     expect(seen[0]?.live).toBe(registry.current());
 
-    registry.saveAccount(null, input('shop'), PASSWORD, null, undefined);
-    registry.checkAccount(key, input('new'), false, undefined);
+    registry.saveAccount(null, input('shop'), typed(PASSWORD), null, undefined);
+    registry.checkAccount(key, input('new'), undefined, undefined);
     registry.deleteAccount('gone');
     registry.deleteEndpoint('gone');
     expect(seen).toHaveLength(1);
@@ -241,21 +244,21 @@ describe('Registry passwords', () => {
     const key = add('shop');
     const old = mailAccount(key);
     const moved = input('shop', { imap: { host: 'imap.example.com', port: 993 } });
-    saved(registry.saveAccount(key, moved, NEW_PASSWORD, null, undefined));
+    saved(registry.saveAccount(key, moved, typed(NEW_PASSWORD), null, undefined));
     expect(old.imap.host).toBe('imap.example.org');
-    expect(registry.passwordFor(old)).toBe(PASSWORD);
-    expect(registry.passwordFor(mailAccount(key))).toBe(NEW_PASSWORD);
+    expect(registry.secretFor(old)).toEqual(typed(PASSWORD));
+    expect(registry.secretFor(mailAccount(key))).toEqual(typed(NEW_PASSWORD));
     expect(mailAccount(key).connectionKey).not.toBe(old.connectionKey);
 
     registry.deleteAccount(key);
-    expect(registry.passwordFor(old)).toBe(PASSWORD);
+    expect(registry.secretFor(old)).toEqual(typed(PASSWORD));
   });
 
   it('refuses an account object that is not from a snapshot, and names nothing', () => {
     const key = add('shop');
     const copy = { ...mailAccount(key) };
-    expect(() => registry.passwordFor(copy)).toThrow(
-      /^No password is stored for this account object\.$/,
+    expect(() => registry.secretFor(copy)).toThrow(
+      /^No secret is stored for this account object\.$/,
     );
   });
 
@@ -264,7 +267,7 @@ describe('Registry passwords', () => {
     const { accounts, mailAccounts, endpoints } = registry.current();
     const text = JSON.stringify([accounts, [...mailAccounts.values()], endpoints]);
     expect(text).not.toContain(PASSWORD);
-    expect(Buffer.from(store.accounts()[0]?.sealedPassword ?? []).includes(PASSWORD)).toBe(false);
+    expect(Buffer.from(store.accounts()[0]?.sealedSecret ?? []).includes(PASSWORD)).toBe(false);
   });
 
   it('the connection is these seven fields', () => {
@@ -285,21 +288,23 @@ describe('Registry passwords', () => {
     const changed = input('shop', CHANGED[field]);
     const refused = registry.saveAccount(key, changed, undefined, null, undefined);
     expect(refused).toEqual({ ok: false, errors: { password: 'password_again' } });
-    expect(registry.saveAccount(key, changed, '', null, undefined)).toEqual(refused);
-    expect(registry.checkAccount(key, changed, false, undefined)).toEqual({
+    expect(registry.saveAccount(key, changed, typed(''), null, undefined)).toEqual(refused);
+    expect(registry.checkAccount(key, changed, undefined, undefined)).toEqual({
       password: 'password_again',
     });
     expect(stored()).toEqual(rows);
 
-    expect(registry.checkAccount(key, changed, true, undefined)).toEqual({});
-    const result = registry.saveAccount(key, changed, NEW_PASSWORD, null, undefined);
+    expect(registry.checkAccount(key, changed, 'password', undefined)).toEqual({});
+    const result = registry.saveAccount(key, changed, typed(NEW_PASSWORD), null, undefined);
     expect(result).toMatchObject({ ok: true, value: key });
     expect(result.ok && result.changed).toEqual(expect.arrayContaining([field, 'password']));
-    expect(registry.passwordFor(mailAccount(key))).toBe(NEW_PASSWORD);
+    expect(registry.secretFor(mailAccount(key))).toEqual(typed(NEW_PASSWORD));
   });
 
   it('keeps the saved password when only name, id, signature or limit changes', () => {
-    const key = saved(registry.saveAccount(null, input('shop'), PASSWORD, TEST_OK, undefined));
+    const key = saved(
+      registry.saveAccount(null, input('shop'), typed(PASSWORD), TEST_OK, undefined),
+    );
     const { connectionKey } = mailAccount(key);
     const changes = {
       name: 'New',
@@ -312,29 +317,33 @@ describe('Registry passwords', () => {
     const result = registry.saveAccount(key, input('shop', changes), undefined, null, undefined);
     expect(result.ok && [...result.changed].sort()).toEqual(Object.keys(changes).sort());
     expect(mailAccount(key)).toMatchObject({ connectionKey, name: 'New', id: 'new' });
-    expect(registry.passwordFor(mailAccount(key))).toBe(PASSWORD);
+    expect(registry.secretFor(mailAccount(key))).toEqual(typed(PASSWORD));
     expect(row(key)?.test).toEqual(TEST_OK);
   });
 
   it('ignores a test result that comes without a password', () => {
-    const key = saved(registry.saveAccount(null, input('shop'), PASSWORD, TEST_OK, undefined));
-    for (const password of [undefined, '']) {
-      saved(registry.saveAccount(key, input('shop'), password, TEST_BAD, undefined));
+    const key = saved(
+      registry.saveAccount(null, input('shop'), typed(PASSWORD), TEST_OK, undefined),
+    );
+    for (const secret of [undefined, typed('')]) {
+      saved(registry.saveAccount(key, input('shop'), secret, TEST_BAD, undefined));
       expect(row(key)?.test).toEqual(TEST_OK);
     }
   });
 
   it('seals a typed password anew, also the same one, and drops the old test', () => {
-    const key = saved(registry.saveAccount(null, input('shop'), PASSWORD, TEST_OK, undefined));
+    const key = saved(
+      registry.saveAccount(null, input('shop'), typed(PASSWORD), TEST_OK, undefined),
+    );
     const { connectionKey } = mailAccount(key);
-    expect(registry.saveAccount(key, input('shop'), PASSWORD, null, undefined)).toEqual({
+    expect(registry.saveAccount(key, input('shop'), typed(PASSWORD), null, undefined)).toEqual({
       ok: true,
       value: key,
       changed: ['password'],
     });
     expect(mailAccount(key).connectionKey).not.toBe(connectionKey);
     expect(row(key)?.test).toBeNull();
-    saved(registry.saveAccount(key, input('shop'), PASSWORD, TEST_BAD, undefined));
+    saved(registry.saveAccount(key, input('shop'), typed(PASSWORD), TEST_BAD, undefined));
     expect(row(key)?.test).toEqual(TEST_BAD);
   });
 
@@ -344,10 +353,157 @@ describe('Registry passwords', () => {
     expect(registry.setTest(key, connectionKey, TEST_BAD)).toBe(true);
     expect(registry.current().accounts[0]?.test).toEqual(TEST_BAD);
 
-    saved(registry.saveAccount(key, input('shop'), NEW_PASSWORD, TEST_OK, undefined));
+    saved(registry.saveAccount(key, input('shop'), typed(NEW_PASSWORD), TEST_OK, undefined));
     expect(registry.setTest(key, connectionKey, TEST_BAD)).toBe(false);
     expect(row(key)?.test).toEqual(TEST_OK);
     expect(registry.setTest('gone', connectionKey, TEST_BAD)).toBe(false);
+  });
+});
+
+describe('Registry sign-in with Google', () => {
+  const token = (value: string): Secret => ({ auth: 'google', value });
+  const FIRST_TOKEN = token('invented first token');
+  const NEXT_TOKEN = token('invented next token');
+  const gmail = (overrides: Partial<AccountInput> = {}): AccountInput =>
+    input('shop', { provider: 'gmail', ...overrides });
+  const addGoogle = (): string =>
+    saved(registry.saveAccount(null, gmail(), FIRST_TOKEN, TEST_OK, undefined));
+
+  it('keeps the token as the secret of the account', () => {
+    const key = addGoogle();
+    expect(mailAccount(key).auth).toBe('google');
+    expect(row(key)).toMatchObject({ auth: 'google', signInNeeded: false, test: TEST_OK });
+    expect(registry.secretFor(mailAccount(key))).toEqual(FIRST_TOKEN);
+
+    // Another field needs no new sign-in.
+    const renamed = gmail({ name: 'New' });
+    expect(registry.saveAccount(key, renamed, undefined, null, undefined)).toEqual({
+      ok: true,
+      value: key,
+      changed: ['name'],
+    });
+    expect(registry.secretFor(mailAccount(key))).toEqual(FIRST_TOKEN);
+  });
+
+  it('switches between the two ways, and an old account object keeps its own', () => {
+    const key = saved(registry.saveAccount(null, gmail(), typed(PASSWORD), null, undefined));
+    const withPassword = mailAccount(key);
+    saved(registry.saveAccount(key, gmail(), FIRST_TOKEN, null, undefined));
+    const withGoogle = mailAccount(key);
+    expect(registry.secretFor(withPassword)).toEqual(typed(PASSWORD));
+    expect(registry.secretFor(withGoogle)).toEqual(FIRST_TOKEN);
+
+    saved(registry.saveAccount(key, gmail(), typed(NEW_PASSWORD), null, undefined));
+    expect(mailAccount(key).auth).toBe('password');
+    expect(registry.secretFor(mailAccount(key))).toEqual(typed(NEW_PASSWORD));
+    expect(registry.secretFor(withGoogle)).toEqual(FIRST_TOKEN);
+  });
+
+  it('is refused for an account that is not Gmail', () => {
+    const errors = { password: 'password_again' };
+    const imap = add('imap');
+    const rows = stored();
+    for (const [key, id] of [
+      [null, 'shop'],
+      [imap, 'imap'],
+    ] as const) {
+      expect(registry.checkAccount(key, input(id), 'google', undefined)).toEqual(errors);
+      expect(registry.saveAccount(key, input(id), FIRST_TOKEN, null, undefined)).toEqual({
+        ok: false,
+        errors,
+      });
+    }
+    expect(stored()).toEqual(rows);
+  });
+
+  it.each<[string, Partial<AccountInput>]>([
+    ['type', { provider: 'imap' }],
+    ['address', { address: 'other@example.org' }],
+    ['user name', { username: 'other' }],
+  ])('needs a new secret when the %s changes', (_field, change) => {
+    const key = addGoogle();
+    const errors = { password: 'password_again' };
+    expect(registry.checkAccount(key, gmail(change), undefined, undefined)).toEqual(errors);
+    expect(registry.saveAccount(key, gmail(change), undefined, null, undefined)).toEqual({
+      ok: false,
+      errors,
+    });
+    saved(registry.saveAccount(key, gmail(change), typed(PASSWORD), null, undefined));
+    expect(registry.secretFor(mailAccount(key))).toEqual(typed(PASSWORD));
+  });
+
+  it('remembers that a sign-in is needed until there is a new secret', () => {
+    const key = addGoogle();
+    expect(registry.isSignInNeeded(mailAccount(key))).toBe(false);
+    expect(registry.markSignInNeeded(mailAccount(key))).toBe(true);
+    expect(registry.isSignInNeeded(mailAccount(key))).toBe(true);
+    expect(row(key)?.signInNeeded).toBe(true);
+    // The test result is another matter (D83).
+    expect(row(key)?.test).toEqual(TEST_OK);
+
+    saved(registry.saveAccount(key, gmail({ name: 'New' }), undefined, null, undefined));
+    registry.setLimit(key, 'send');
+    registry.setTest(key, mailAccount(key).connectionKey, TEST_OK);
+    expect(registry.isSignInNeeded(mailAccount(key))).toBe(true);
+    registry = openRegistry();
+    expect(registry.isSignInNeeded(mailAccount(key))).toBe(true);
+
+    for (const secret of [NEXT_TOKEN, typed(PASSWORD)]) {
+      registry.markSignInNeeded(mailAccount(key));
+      saved(registry.saveAccount(key, gmail(), secret, null, undefined));
+      expect(registry.isSignInNeeded(mailAccount(key))).toBe(false);
+      expect(row(key)?.signInNeeded).toBe(false);
+    }
+  });
+
+  it('a late failure of the old token does not mark the account that signed in again', () => {
+    const key = addGoogle();
+    const old = mailAccount(key);
+    saved(registry.saveAccount(key, gmail(), NEXT_TOKEN, null, undefined));
+    const listener = vi.fn();
+    registry.onChange(listener);
+    const rows = stored();
+    expect(registry.markSignInNeeded(old)).toBe(false);
+    expect(registry.isSignInNeeded(mailAccount(key))).toBe(false);
+    expect(stored()).toEqual(rows);
+    expect(listener).not.toHaveBeenCalled();
+
+    // Nor does the mark of the new one count for the old one.
+    registry.markSignInNeeded(mailAccount(key));
+    expect(registry.isSignInNeeded(old)).toBe(false);
+    registry.deleteAccount(key);
+    expect(registry.markSignInNeeded(old)).toBe(false);
+    expect(registry.isSignInNeeded(old)).toBe(false);
+  });
+
+  it('marks an account that was only renamed meanwhile, and tells the listeners once', () => {
+    const key = addGoogle();
+    const old = mailAccount(key);
+    saved(registry.saveAccount(key, gmail({ name: 'New' }), undefined, null, undefined));
+    const listener = vi.fn();
+    registry.onChange(listener);
+    expect(registry.markSignInNeeded(old)).toBe(true);
+    expect(registry.markSignInNeeded(old)).toBe(true);
+    expect(registry.isSignInNeeded(mailAccount(key))).toBe(true);
+    expect(row(key)?.name).toBe('New');
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('the mark does not make an open form stale', () => {
+    const key = addGoogle();
+    const revision = (): string =>
+      accountRevision(registry.current().accounts[0] ?? accountRow('x'));
+    const before = revision();
+    registry.markSignInNeeded(mailAccount(key));
+    expect(revision()).toBe(before);
+    saved(registry.saveAccount(key, gmail(), undefined, null, before));
+  });
+
+  it('keeps no token in a snapshot in the clear', () => {
+    addGoogle();
+    const { accounts, mailAccounts, endpoints } = registry.current();
+    const text = JSON.stringify([accounts, [...mailAccounts.values()], endpoints]);
+    expect(text).not.toContain(FIRST_TOKEN.value);
   });
 });
 
@@ -372,11 +528,11 @@ describe('Registry saves from an old form', () => {
     registry.setLimit(key, 'read');
     const rows = stored();
     const next = input('shop', { limit: 'send', name: 'New' });
-    expect(registry.checkAccount(key, next, true, form)).toEqual(stale.errors);
-    expect(registry.saveAccount(key, next, NEW_PASSWORD, TEST_OK, form)).toEqual(stale);
+    expect(registry.checkAccount(key, next, 'password', form)).toEqual(stale.errors);
+    expect(registry.saveAccount(key, next, typed(NEW_PASSWORD), TEST_OK, form)).toEqual(stale);
     expect(stored()).toEqual(rows);
 
-    expect(registry.checkAccount(key, next, false, accountForm(key))).toEqual({});
+    expect(registry.checkAccount(key, next, undefined, accountForm(key))).toEqual({});
     saved(registry.saveAccount(key, next, undefined, null, accountForm(key)));
     expect(row(key)?.limit).toBe('send');
   });
@@ -399,7 +555,7 @@ describe('Registry saves from an old form', () => {
     const form = accountForm(key);
     registry.setTest(key, mailAccount(key).connectionKey, TEST_BAD);
     saved(registry.saveAccount(key, input('shop'), undefined, null, form));
-    saved(registry.saveAccount(key, input('shop'), NEW_PASSWORD, null, undefined));
+    saved(registry.saveAccount(key, input('shop'), typed(NEW_PASSWORD), null, undefined));
     expect(registry.saveAccount(key, input('shop'), undefined, null, form)).toEqual(stale);
   });
 
@@ -420,7 +576,7 @@ describe('Registry saves from an old form', () => {
     registry.deleteAccount(key);
     registry.deleteEndpoint(office);
     const errors = { key: 'invalid' };
-    expect(registry.checkAccount(key, input('shop'), true, account)).toEqual(errors);
+    expect(registry.checkAccount(key, input('shop'), 'password', account)).toEqual(errors);
     expect(registry.saveEndpoint(office, endpoint('office'), access)).toEqual({
       ok: false,
       errors,
@@ -428,8 +584,8 @@ describe('Registry saves from an old form', () => {
   });
 
   it('every setting counts in the revision, the order of the access does not', () => {
-    const base = { ...input('shop'), key: 'k', mailboxes: {}, test: null };
-    const sealedPassword = box.sealPassword(PASSWORD, base);
+    const base = accountRow('k', input('shop'));
+    const sealedSecret = box.sealSecret(PASSWORD, base);
     const changes: Partial<AccountInput>[] = [
       {},
       ...Object.values(CHANGED),
@@ -440,7 +596,7 @@ describe('Registry saves from an old form', () => {
       { limit: 'draft' },
       { askBeforeSend: false },
     ];
-    const revisions = changes.map((c) => accountRevision({ ...base, sealedPassword, ...c }));
+    const revisions = changes.map((c) => accountRevision({ ...base, sealedSecret, ...c }));
     expect(new Set(revisions).size).toBe(changes.length);
 
     const own = (entries: [string, AccessLevel][]): string =>
@@ -479,7 +635,7 @@ describe('Registry accounts', () => {
 
   it('the first account from the interface closes the import', () => {
     expect(store.setting('import_done')).toBeUndefined();
-    registry.saveAccount(null, input('Not Valid'), PASSWORD, null, undefined);
+    registry.saveAccount(null, input('Not Valid'), typed(PASSWORD), null, undefined);
     registry.saveEndpoint(null, endpoint('Not Valid'), undefined);
     expect(store.setting('import_done')).toBeUndefined();
     add('shop');
@@ -495,8 +651,8 @@ describe('Registry accounts', () => {
     const clash = input('shop', { name: ' BOHE\u0301M ' });
     for (const key of [null, other]) {
       const errors = { id: 'taken', name: 'taken' };
-      expect(registry.checkAccount(key, clash, true, undefined)).toEqual(errors);
-      expect(registry.saveAccount(key, clash, PASSWORD, null, undefined)).toEqual({
+      expect(registry.checkAccount(key, clash, 'password', undefined)).toEqual(errors);
+      expect(registry.saveAccount(key, clash, typed(PASSWORD), null, undefined)).toEqual({
         ok: false,
         errors,
       });
@@ -509,9 +665,9 @@ describe('Registry accounts', () => {
     }
     expect(stored()).toEqual(rows);
     // Its own id and name are not taken from itself.
-    expect(registry.checkAccount(shop, input('shop', { name: 'BOHÉM' }), true, undefined)).toEqual(
-      {},
-    );
+    expect(
+      registry.checkAccount(shop, input('shop', { name: 'BOHÉM' }), 'password', undefined),
+    ).toEqual({});
   });
 
   it('gives a freed id to another account without moving its mail ids', () => {
@@ -578,8 +734,8 @@ describe('Registry accounts', () => {
     const errors = { [field]: 'invalid' };
     const wrong = input('shop', overrides);
     const rows = stored();
-    expect(registry.checkAccount(null, wrong, true, undefined)).toEqual(errors);
-    expect(registry.saveAccount(null, wrong, PASSWORD, null, undefined)).toEqual({
+    expect(registry.checkAccount(null, wrong, 'password', undefined)).toEqual(errors);
+    expect(registry.saveAccount(null, wrong, typed(PASSWORD), null, undefined)).toEqual({
       ok: false,
       errors,
     });
@@ -588,9 +744,9 @@ describe('Registry accounts', () => {
 
   it('a new account needs a password', () => {
     const errors = { password: 'required' };
-    expect(registry.checkAccount(null, input('shop'), false, undefined)).toEqual(errors);
-    for (const password of [undefined, '']) {
-      expect(registry.saveAccount(null, input('shop'), password, null, undefined)).toEqual({
+    expect(registry.checkAccount(null, input('shop'), undefined, undefined)).toEqual(errors);
+    for (const secret of [undefined, typed('')]) {
+      expect(registry.saveAccount(null, input('shop'), secret, null, undefined)).toEqual({
         ok: false,
         errors,
       });
@@ -599,11 +755,11 @@ describe('Registry accounts', () => {
   });
 
   it('keeps the custom folder names of an account on save', () => {
-    const sealedPassword = box.sealPassword(PASSWORD, { key: 'k', ...input('shop') });
     const mailboxes = { sent: 'Sent mail' };
-    store.insertAccount({ ...input('shop'), key: 'k', sealedPassword, mailboxes, test: null });
+    const old = accountRow('k', { ...input('shop'), mailboxes });
+    store.insertAccount({ ...old, sealedSecret: box.sealSecret(PASSWORD, old) });
     saved(registry.saveAccount('k', input('shop', { limit: 'send' }), undefined, null, undefined));
-    saved(registry.saveAccount('k', input('shop'), NEW_PASSWORD, null, undefined));
+    saved(registry.saveAccount('k', input('shop'), typed(NEW_PASSWORD), null, undefined));
     expect(row('k')?.mailboxes).toEqual(mailboxes);
     expect(row(add('new'))?.mailboxes).toEqual({});
   });
@@ -615,8 +771,10 @@ describe('Registry accounts', () => {
     expect(registry.deleteAccount(key)).toBe(false);
     const rows = stored();
     const gone = { ok: false, errors: { key: 'invalid' } };
-    expect(registry.saveAccount(key, input('shop'), PASSWORD, null, undefined)).toEqual(gone);
-    expect(registry.checkAccount(key, input('shop'), true, undefined)).toEqual(gone.errors);
+    expect(registry.saveAccount(key, input('shop'), typed(PASSWORD), null, undefined)).toEqual(
+      gone,
+    );
+    expect(registry.checkAccount(key, input('shop'), 'password', undefined)).toEqual(gone.errors);
     expect(registry.setLimit(key, 'send')).toEqual(gone);
     expect(registry.setAccess(office, key, 'send')).toEqual({
       ok: false,
@@ -630,14 +788,14 @@ describe('Registry accounts', () => {
     addEndpoint('office', { [key]: 'draft' });
     expect(registry.setLimit(key, 'read')).toEqual({ ok: true, value: key, changed: ['limit'] });
     expect(levelsAt('/mcp/office')).toEqual({ shop: 'read' });
-    expect(registry.passwordFor(mailAccount(key))).toBe(PASSWORD);
+    expect(registry.secretFor(mailAccount(key))).toEqual(typed(PASSWORD));
     registry.setLimit(key, 'send');
     expect(levelsAt('/mcp/office')).toEqual({ shop: 'draft' });
     expect(registry.setLimit(key, 'send')).toMatchObject({ ok: true, changed: [] });
   });
 
   it('reports names of fields only', () => {
-    const result = registry.saveAccount(null, input('shop'), PASSWORD, null, undefined);
+    const result = registry.saveAccount(null, input('shop'), typed(PASSWORD), null, undefined);
     expect(result.ok && result.changed).toEqual([
       'id',
       'name',

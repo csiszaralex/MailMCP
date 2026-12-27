@@ -64,6 +64,7 @@ export function loadConfig(
       address: entry.address,
       username: entry.username ?? entry.address,
       provider: entry.provider,
+      auth: 'password',
       level: entry.level,
       askBeforeSend: true,
       signature: entry.signature,

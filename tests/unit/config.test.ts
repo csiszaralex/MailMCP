@@ -72,12 +72,13 @@ describe('loadConfig', () => {
 
   it('takes the key, the connection key and the name from the YAML id, and asks before sending', () => {
     for (const account of loadConfig(VALID, ENV).accounts) {
-      const { key, connectionKey, name, askBeforeSend } = account;
-      expect({ key, connectionKey, name, askBeforeSend }).toEqual({
+      const { key, connectionKey, name, askBeforeSend, auth } = account;
+      expect({ key, connectionKey, name, askBeforeSend, auth }).toEqual({
         key: account.id,
         connectionKey: account.id,
         name: account.id,
         askBeforeSend: true,
+        auth: 'password',
       });
     }
   });

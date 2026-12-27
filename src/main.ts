@@ -10,6 +10,7 @@ import { TokenService } from './auth/tokens.js';
 import { Registry } from './config/registry.js';
 import { loadRuntime, type RuntimeConfig } from './config/runtime.js';
 import { goneConnectionKeys } from './config/snapshot.js';
+import type { PasswordLookup } from './config/types.js';
 import { createApp } from './http/app.js';
 import { tlsConnector } from './imap/client.js';
 import { ImapPool } from './imap/pool.js';
@@ -81,8 +82,9 @@ if (accountCount === 0) stderrStartupLogger({ event: 'no_accounts' });
 
 const store = new Store(db);
 const current = () => registry.current();
-const pool = new ImapPool(tlsConnector(registry.passwordFor, debug));
-const depsFor = mailAccess(pool, tlsSmtpSender(registry.passwordFor, debug), stderrLogger);
+const passwordFor: PasswordLookup = (account) => registry.secretFor(account).value;
+const pool = new ImapPool(tlsConnector(passwordFor, debug));
+const depsFor = mailAccess(pool, tlsSmtpSender(passwordFor, debug), stderrLogger);
 
 /** The same password and TOTP secret on both surfaces, each with its own limiter (D69). */
 const credentialsFor = (surface: LoginSurface): CredentialChecker =>

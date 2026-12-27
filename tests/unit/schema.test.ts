@@ -6,12 +6,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createSchema,
   inTransaction,
-  migrateFrom1,
+  migrate,
   openRaw,
   SCHEMA_VERSION,
   schemaVersion,
 } from '../../src/store/schema.js';
-import { openVersion1, openVersion2, schemaOf } from './store-fixture.js';
+import { openCurrent, openVersion1, openVersion2, schemaOf } from './store-fixture.js';
 
 const open: DatabaseSync[] = [];
 
@@ -20,9 +20,9 @@ function track(db: DatabaseSync): DatabaseSync {
   return db;
 }
 
-function migrate(db: DatabaseSync): void {
+function raise(db: DatabaseSync, from: number): void {
   inTransaction(db, () => {
-    migrateFrom1(db);
+    migrate(db, from);
   });
 }
 
@@ -56,22 +56,60 @@ describe('schema versions', () => {
     const db = track(openVersion1());
     seed(db);
     const before = rowsOf(db);
-    migrate(db);
-    expect(schemaVersion(db)).toBe(2);
+    raise(db, 1);
+    expect(schemaVersion(db)).toBe(3);
     expect(rowsOf(db)).toEqual(before);
     // Every failure so far came from the public login page.
     expect(db.prepare('SELECT surface FROM login_failures').all()).toEqual([{ surface: 'public' }]);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
+  it('migrates version 2 with its accounts, which sign in with a password', () => {
+    const db = track(openVersion2());
+    db.exec(`
+      INSERT INTO accounts VALUES ('k', 1, 'work', 'Work', 'me@example.com', 'me@example.com',
+        'gmail', 'imap.gmail.com', 993, 'smtp.gmail.com', 465, x'0102', NULL, NULL, '{}', 'send', 1,
+        'ok', 5);
+      INSERT INTO endpoints VALUES ('e', 1, 'office', 'Office');
+      INSERT INTO endpoint_access VALUES ('e', 'k', 'draft');
+      INSERT INTO settings VALUES ('import_done', x'01');
+    `);
+    const read = (table: string) => db.prepare(`SELECT * FROM ${table}`).all();
+    const rest = (): object => ['endpoints', 'endpoint_access', 'settings'].map(read);
+    const before = { account: read('accounts')[0], rest: rest() };
+    raise(db, 2);
+    expect(schemaVersion(db)).toBe(3);
+    expect(read('accounts')).toEqual([{ ...before.account, auth: 'password', sign_in_needed: 0 }]);
+    expect(rest()).toEqual(before.rest);
+    expect(() => {
+      db.exec("UPDATE accounts SET auth = 'other'");
+    }).toThrow(/CHECK/);
+    expect(() => {
+      db.exec('UPDATE accounts SET sign_in_needed = 2');
+    }).toThrow(/CHECK/);
+  });
+
   it('a new database and a migrated one have the same schema', () => {
     const migrated = track(openVersion1());
-    migrate(migrated);
-    const created = track(openVersion2());
+    raise(migrated, 1);
+    const created = track(openCurrent());
     expect(schemaOf(migrated)).toEqual(schemaOf(created));
+    const fromVersion2 = track(openVersion2());
+    raise(fromVersion2, 2);
+    expect(schemaOf(fromVersion2)).toEqual(schemaOf(created));
     // Guards against comparing two empty lists, and pins the order a table copy relies on.
-    const columns = created.prepare('SELECT name FROM pragma_table_info(?)').all('login_failures');
-    expect(columns.map((c) => c.name)).toEqual(['ip', 'at', 'surface']);
+    const columnsOf = (db: DatabaseSync, table: string) =>
+      db
+        .prepare('SELECT name FROM pragma_table_info(?)')
+        .all(table)
+        .map((c) => c.name);
+    expect(columnsOf(created, 'login_failures')).toEqual(['ip', 'at', 'surface']);
+    expect(columnsOf(created, 'accounts')).toEqual(columnsOf(fromVersion2, 'accounts'));
+    expect(columnsOf(created, 'accounts').slice(-3)).toEqual([
+      'tested_at',
+      'auth',
+      'sign_in_needed',
+    ]);
     const tables = created.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
     expect(tables.map((t) => t.name).sort()).toEqual([
       'accounts',
@@ -93,7 +131,7 @@ describe('schema versions', () => {
     const schema = schemaOf(db);
     const rows = rowsOf(db);
     expect(() => {
-      migrate(db);
+      raise(db, 1);
     }).toThrow(/settings already exists/);
     expect(schemaOf(db)).toEqual(schema);
     expect(rowsOf(db)).toEqual(rows);
@@ -106,7 +144,7 @@ describe('schema versions', () => {
     const rows = rowsOf(db);
     expect(() =>
       inTransaction(db, () => {
-        migrateFrom1(db);
+        migrate(db, 1);
         throw new Error('import failed');
       }),
     ).toThrow('import failed');
@@ -119,7 +157,7 @@ describe('schema versions', () => {
     expect(schemaVersion(db)).toBe(0);
     db.exec(`PRAGMA user_version = ${String(SCHEMA_VERSION + 1)}`);
     expect(() => schemaVersion(db)).toThrow(
-      'The database was written by a newer version (schema 3, supported 2).',
+      'The database was written by a newer version (schema 4, supported 3).',
     );
   });
 });
@@ -183,10 +221,10 @@ describe('openRaw', () => {
     const reader = openRaw(path);
     try {
       inTransaction(writer, () => {
-        migrateFrom1(writer);
+        migrate(writer, 1);
         expect(schemaVersion(reader)).toBe(1);
       });
-      expect(schemaVersion(reader)).toBe(2);
+      expect(schemaVersion(reader)).toBe(3);
       expect(schemaOf(reader)).toEqual(schemaOf(writer));
     } finally {
       reader.close();

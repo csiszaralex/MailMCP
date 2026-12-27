@@ -16,17 +16,23 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config/load.js';
 import { buildSnapshot } from '../../src/config/snapshot.js';
 import { ConfigStore } from '../../src/store/config-store.js';
-import { inTransaction, migrateFrom1, openFile } from '../../src/store/schema.js';
+import { inTransaction, migrate, openFile } from '../../src/store/schema.js';
 import { SecretBox } from '../../src/store/secret-box.js';
 import {
+  copyName,
   importRows,
   openDatabase,
   PREVIOUS_BACKUP_NAME,
-  V1_COPY_NAME,
 } from '../../src/store/startup.js';
 import { writeBackup } from '../../src/store/backup.js';
 import { backupPath, storePath } from '../../src/store/store.js';
-import { openVersion1, schemaOf } from './store-fixture.js';
+import {
+  openVersion1,
+  openVersion2,
+  schemaOf,
+  SEALED_IN_VERSION_2,
+  seedVersion2,
+} from './store-fixture.js';
 
 const PUBLIC_URL = new URL('https://mail.example.com');
 const ENV = { MAILMCP_PASSWORD_WORK: 'work-secret', MAILMCP_PASSWORD_MY_SHOP: 'shop-secret' };
@@ -75,7 +81,7 @@ function track(db: DatabaseSync): DatabaseSync {
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'mailmcp-startup-'));
   accountsFile = join(dir, 'accounts.yaml');
-  copyPath = join(dir, V1_COPY_NAME);
+  copyPath = join(dir, copyName(1));
 });
 
 // On Windows this also proves that a failed start closed its database: an open file cannot be
@@ -161,7 +167,7 @@ describe('importRows', () => {
   it('makes an account row and an endpoint row of every account', () => {
     const { accounts, endpoints } = importRows(loadConfig(YAML, ENV), box);
     expect(
-      accounts.map(({ sealedPassword, ...row }) => [row, box.openPassword(sealedPassword, row)]),
+      accounts.map(({ sealedSecret, ...row }) => [row, box.openSecret(sealedSecret, row)]),
     ).toStrictEqual([
       [
         {
@@ -171,6 +177,8 @@ describe('importRows', () => {
           address: 'me@example.com',
           username: 'me@example.com',
           provider: 'gmail',
+          auth: 'password',
+          signInNeeded: false,
           limit: 'send',
           askBeforeSend: true,
           signature: 'Best regards',
@@ -190,6 +198,8 @@ describe('importRows', () => {
           address: 'shop@example.org',
           username: 'shop-login',
           provider: 'imap',
+          auth: 'password',
+          signInNeeded: false,
           limit: 'draft',
           askBeforeSend: true,
           signature: undefined,
@@ -219,7 +229,7 @@ describe('openDatabase', () => {
     const { db, store, imported, leftoverFile } = await start();
     expect({ imported, leftoverFile }).toEqual({ imported: 2, leftoverFile: false });
     expect(
-      store.accounts().map((a) => [a.key, a.limit, box.openPassword(a.sealedPassword, a)]),
+      store.accounts().map((a) => [a.key, a.limit, box.openSecret(a.sealedSecret, a)]),
     ).toEqual([
       ['work', 'send', 'work-secret'],
       ['my-shop', 'draft', 'shop-secret'],
@@ -276,7 +286,7 @@ describe('openDatabase', () => {
     expect(text).not.toMatch(/hidden-value|work-secret/);
     expect(before).toMatchObject({ version: { user_version: 1 } });
     expect(contentOf(storePath(dir))).toEqual(before);
-    expect(readdirSync(dir).filter((name) => name.startsWith(V1_COPY_NAME))).toEqual([]);
+    expect(readdirSync(dir).filter((name) => name.startsWith('mailmcp-v'))).toEqual([]);
   });
 
   it('sets the version 1 database aside with the content of its WAL', async () => {
@@ -326,10 +336,10 @@ describe('openDatabase', () => {
   it('rolls everything back when the import fails half-way', async () => {
     class FailingBox extends SecretBox {
       #sealed = 0;
-      override sealPassword(...args: Parameters<SecretBox['sealPassword']>): Uint8Array {
+      override sealSecret(...args: Parameters<SecretBox['sealSecret']>): Uint8Array {
         this.#sealed += 1;
         if (this.#sealed === 2) throw new Error('sealing failed');
-        return super.sealPassword(...args);
+        return super.sealSecret(...args);
       }
     }
     seedVersion1();
@@ -366,14 +376,14 @@ describe('openDatabase', () => {
     const env = envThatRuns(() => {
       copyFileSync(storePath(dir), copyPath);
       inTransaction(other, () => {
-        migrateFrom1(other);
+        migrate(other, 1);
       });
     });
     expect(await failure(start({ env }))).toBe(
       'Another process changed the database. Start again.',
     );
     expect(contentOf(copyPath)).toEqual(version1);
-    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 2 } });
+    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 3 } });
   });
 
   it('stops when another process finished the import meanwhile', async () => {
@@ -402,7 +412,7 @@ describe('openDatabase', () => {
       'Error: Another process is writing the database. Stop it, or wait for it, then start again.',
     ]);
     expect(done[0]?.value.store.accounts().map((a) => a.key)).toEqual(['work', 'my-shop']);
-    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 2 } });
+    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 3 } });
     expect(contentOf(copyPath)).toEqual(before);
     expect(temporaryFiles()).toEqual([]);
   });
@@ -440,7 +450,7 @@ describe('openDatabase', () => {
       expect(contentOf(kept)).toEqual(before);
     });
 
-    it('stays the backup when the database is already version 2', async () => {
+    it('stays the backup when the database is already the newest version', async () => {
       await startOnce();
       expect(existsSync(backupPath(dir))).toBe(true);
       expect(existsSync(kept)).toBe(false);
@@ -457,6 +467,168 @@ describe('openDatabase', () => {
       await startOnce();
       expect(contentOf(kept)).toEqual(before);
     });
+  });
+
+  describe('a version 2 database', () => {
+    const oldBox = new SecretBox(SEALED_IN_VERSION_2.dataKey);
+    let version2: object;
+
+    beforeEach(() => {
+      copyPath = join(dir, copyName(2));
+      const db = openVersion2(storePath(dir));
+      seedVersion2(db);
+      addGrant(db, 'grant-a', 'https://mail.example.com/mcp/home');
+      db.exec(`INSERT INTO tokens VALUES ('hash-a', 'grant-a', 'refresh', 900, NULL)`);
+      db.close();
+      version2 = contentOf(storePath(dir));
+    });
+
+    const setAsideFiles = (): string[] =>
+      readdirSync(dir).filter((name) => name.startsWith('mailmcp-v'));
+
+    it('keeps its accounts, endpoints and sign-ins and is set aside', async () => {
+      const { db, store, imported, leftoverFile } = await start({ box: oldBox });
+      expect({ imported, leftoverFile }).toEqual({ imported: 0, leftoverFile: false });
+      const [account, ...others] = store.accounts();
+      if (account === undefined) throw new Error('The account is gone.');
+      expect(others).toEqual([]);
+      const { binding, password, sealed } = SEALED_IN_VERSION_2;
+      expect(account).toEqual({
+        ...binding,
+        id: 'office',
+        name: 'Office',
+        address: 'alex@example.com',
+        auth: 'password',
+        signInNeeded: false,
+        sealedSecret: Uint8Array.from(sealed),
+        description: 'Orders',
+        signature: 'Best regards',
+        mailboxes: { sent: 'Sent mail' },
+        limit: 'send',
+        askBeforeSend: false,
+        test: { result: 'ok', at: 5 },
+      });
+      expect(oldBox.openSecret(account.sealedSecret, account)).toBe(password);
+      expect(store.endpoints()).toEqual([
+        { key: 'endpoint-1', slug: 'home', name: 'Home', access: new Map([['work', 'draft']]) },
+      ]);
+      expect(db.prepare('SELECT id, revoked_at FROM grants').all()).toEqual([
+        { id: 'grant-a', revoked_at: null },
+      ]);
+      expect(db.prepare('SELECT hash FROM tokens').all()).toEqual([{ hash: 'hash-a' }]);
+
+      expect(copyPath).toBe(join(dir, 'mailmcp-v2.sqlite'));
+      expect(contentOf(copyPath)).toEqual(version2);
+      expect(setAsideFiles()).toEqual(['mailmcp-v2.sqlite']);
+    });
+
+    it('is raised once: the next start leaves the copy alone', async () => {
+      await start({ box: oldBox });
+      open.pop()?.close();
+      rmSync(copyPath);
+      await start({ box: oldBox });
+      expect(setAsideFiles()).toEqual([]);
+    });
+
+    it('does not read accounts.yaml after a finished import', async () => {
+      writeFileSync(accountsFile, 'accounts: [');
+      const { store, imported, leftoverFile } = await start({ box: oldBox, env: {} });
+      expect({ imported, leftoverFile }).toEqual({ imported: 0, leftoverFile: true });
+      expect(store.accounts()).toHaveLength(1);
+    });
+
+    it('still imports accounts.yaml when no import was done', async () => {
+      const db = openFile(storePath(dir));
+      db.exec(`DELETE FROM accounts; DELETE FROM endpoints;
+               DELETE FROM settings WHERE name = 'import_done'`);
+      db.close();
+      writeFileSync(accountsFile, 'accounts: [');
+      const before = contentOf(storePath(dir));
+      expect(await failure(start({ box: oldBox }))).toMatch(/^accounts\.yaml is invalid:/);
+      expect(contentOf(storePath(dir))).toEqual(before);
+      expect(setAsideFiles()).toEqual([]);
+
+      writeFileSync(accountsFile, YAML);
+      const { store, imported } = await start({ box: oldBox });
+      expect(imported).toBe(2);
+      expect(store.accounts().map((a) => [a.key, a.auth])).toEqual([
+        ['work', 'password'],
+        ['my-shop', 'password'],
+      ]);
+      expect(contentOf(copyPath)).toEqual(before);
+    });
+
+    it('leaves an existing backup in its place', async () => {
+      mkdirSync(join(dir, 'backup'));
+      writeFileSync(backupPath(dir), 'the backup');
+      await start({ box: oldBox });
+      expect(readdirSync(join(dir, 'backup'))).toEqual(['mailmcp.sqlite']);
+      expect(readFileSync(backupPath(dir), 'utf8')).toBe('the backup');
+    });
+
+    it('stays as it was with another data key', async () => {
+      expect(await failure(start())).toMatch(/^MAILMCP_DATA_KEY does not match this database/);
+      expect(contentOf(storePath(dir))).toEqual(version2);
+      expect(setAsideFiles()).toEqual([]);
+    });
+
+    it('stays as it was when the copy cannot be made', async () => {
+      mkdirSync(copyPath);
+      expect(await failure(start({ box: oldBox }))).toContain(
+        `Cannot set the old database aside as ${copyPath}`,
+      );
+      expect(contentOf(storePath(dir))).toEqual(version2);
+      expect(temporaryFiles()).toEqual([]);
+    });
+
+    it('is version 2 again when raising it stops half-way', async () => {
+      // The first new column is added before the second one fails.
+      const db = openFile(storePath(dir));
+      db.exec('ALTER TABLE accounts ADD COLUMN sign_in_needed INTEGER');
+      db.close();
+      const before = contentOf(storePath(dir));
+      expect(before).toMatchObject({ version: { user_version: 2 } });
+      expect(await failure(start({ box: oldBox }))).toContain('duplicate column name');
+      expect(contentOf(storePath(dir))).toEqual(before);
+      expect(contentOf(copyPath)).toEqual(before);
+    });
+
+    it('keeps the good copy when another process raised it meanwhile', async () => {
+      const db = openFile(storePath(dir));
+      db.exec(`DELETE FROM settings WHERE name = 'import_done'`);
+      db.close();
+      const before = contentOf(storePath(dir));
+      writeFileSync(accountsFile, YAML);
+      const other = track(openFile(storePath(dir)));
+      const env = envThatRuns(() => {
+        copyFileSync(storePath(dir), copyPath);
+        inTransaction(other, () => {
+          migrate(other, 2);
+        });
+      });
+      expect(await failure(start({ box: oldBox, env }))).toBe(
+        'Another process changed the database. Start again.',
+      );
+      expect(contentOf(copyPath)).toEqual(before);
+    });
+
+    // As above: the second start waits for its whole busy timeout.
+    it('two starts at once raise it once', { timeout: 20_000 }, async () => {
+      const results = await Promise.allSettled([start({ box: oldBox }), start({ box: oldBox })]);
+      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 3 } });
+      expect(contentOf(copyPath)).toEqual(version2);
+      expect(temporaryFiles()).toEqual([]);
+    });
+  });
+
+  it('raises version 1 to the newest version in one step', async () => {
+    seedVersion1();
+    const before = contentOf(storePath(dir));
+    await startOnce();
+    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 3 } });
+    expect(contentOf(copyPath)).toEqual(before);
+    expect(existsSync(join(dir, copyName(2)))).toBe(false);
   });
 
   it('does not import twice, not even after every account was deleted', async () => {
@@ -502,10 +674,10 @@ describe('openDatabase', () => {
     writeFileSync(accountsFile, YAML);
     await startOnce();
     const db = openFile(storePath(dir));
-    db.exec('PRAGMA user_version = 3');
+    db.exec('PRAGMA user_version = 4');
     db.close();
     const before = contentOf(storePath(dir));
-    await expect(start()).rejects.toThrow('written by a newer version (schema 3, supported 2)');
+    await expect(start()).rejects.toThrow('written by a newer version (schema 4, supported 3)');
     expect(contentOf(storePath(dir))).toEqual(before);
     expect(existsSync(copyPath)).toBe(false);
   });
@@ -521,7 +693,7 @@ describe('openDatabase', () => {
     expect(contentOf(storePath(dir))).toEqual(before);
   });
 
-  it('refuses a database of version 2 without a key check value', async () => {
+  it('refuses a database without a key check value', async () => {
     await startOnce();
     const db = openFile(storePath(dir));
     db.exec(`DELETE FROM settings WHERE name = 'key_check'`);

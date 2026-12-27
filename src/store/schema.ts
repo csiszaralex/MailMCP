@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { int } from './rows.js';
 
 /** The newest schema this code can read and write. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** The CLI opens the same file while the server runs, so a writer waits for the lock. */
 const BUSY_TIMEOUT_MS = 5000;
@@ -82,6 +82,17 @@ CREATE TABLE settings (
 );
 `;
 
+/** How an account signs in (D77), and whether Google ended that sign-in (D83). */
+const VERSION_2_TO_3 = `
+ALTER TABLE accounts ADD COLUMN auth TEXT NOT NULL DEFAULT 'password'
+  CHECK (auth IN ('password', 'google'));
+ALTER TABLE accounts ADD COLUMN sign_in_needed INTEGER NOT NULL DEFAULT 0
+  CHECK (sign_in_needed IN (0, 1));
+`;
+
+/** The step at index n raises version n to n + 1; an empty database is version 0. */
+const STEPS = [VERSION_1, VERSION_1_TO_2, VERSION_2_TO_3];
+
 /** Runs a step of opening `path` and names the file if it fails. */
 function opening<T>(path: string, step: () => T): T {
   try {
@@ -131,19 +142,21 @@ export function schemaVersion(db: DatabaseSync): number {
   return version;
 }
 
-/** Version 1 to 2. Call it inside a transaction: on its own a failure would leave half of it. */
-export function migrateFrom1(db: DatabaseSync): void {
-  db.exec(VERSION_1_TO_2);
-  db.exec('PRAGMA user_version = 2');
+/**
+ * From version `from` to SCHEMA_VERSION. Call it inside a transaction: on its own a failure would
+ * leave half of it.
+ */
+export function migrate(db: DatabaseSync, from: number): void {
+  for (const step of STEPS.slice(from)) db.exec(step);
+  db.exec(`PRAGMA user_version = ${String(SCHEMA_VERSION)}`);
 }
 
 /**
- * Empty database to version 2. Call it inside a transaction. It takes the same steps as a live
+ * Empty database to SCHEMA_VERSION. Call it inside a transaction. It takes the same steps as a live
  * database did, so the two cannot differ, not even in column order.
  */
 export function createSchema(db: DatabaseSync): void {
-  db.exec(VERSION_1);
-  migrateFrom1(db);
+  migrate(db, 0);
 }
 
 /** Commits what `run` did, or rolls all of it back if it throws. */

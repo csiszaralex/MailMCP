@@ -9,6 +9,7 @@ export function accountRow(key: string, overrides: Partial<AccountRow> = {}): Ac
     address: `${key}@example.org`,
     username: `${key}@example.org`,
     provider: 'imap',
+    auth: 'password',
     limit: 'read',
     askBeforeSend: true,
     signature: undefined,
@@ -16,7 +17,8 @@ export function accountRow(key: string, overrides: Partial<AccountRow> = {}): Ac
     imap: { host: 'imap.example.org', port: 993 },
     smtp: { host: 'smtp.example.org', port: 465 },
     mailboxes: {},
-    sealedPassword: Uint8Array.from({ length: 40 }, (_, i) => i),
+    sealedSecret: Uint8Array.from({ length: 40 }, (_, i) => i),
+    signInNeeded: false,
     test: null,
     ...overrides,
   };

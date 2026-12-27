@@ -19,7 +19,7 @@ import { DATA_KEY_BYTES, SecretBox } from '../../src/store/secret-box.js';
 import { Store, type LoginSurface } from '../../src/store/store.js';
 import { accountNamed } from './account-fixture.js';
 import { accountRow, endpointRow } from './config-row-fixture.js';
-import { openVersion2 } from './store-fixture.js';
+import { openCurrent } from './store-fixture.js';
 
 /** The app under test: createApp with the real auth modules and registry on an in-memory database. */
 
@@ -104,14 +104,14 @@ export function createTestApp(
   const clock = (): number => time;
   const log = (): void => undefined;
   const httpErrors: HttpErrorRecord[] = [];
-  const db = openVersion2();
+  const db = openCurrent();
   const store = new Store(db);
   const box = new SecretBox(randomBytes(DATA_KEY_BYTES));
   const config = new ConfigStore(db);
   for (const { level, ...account } of accounts) {
     // Sealed one by one, because the connection key comes from the sealed value.
-    const sealedPassword = box.sealPassword('invented password', account);
-    config.insertAccount(accountRow(account.key, { ...account, limit: level, sealedPassword }));
+    const sealedSecret = box.sealSecret('invented password', account);
+    config.insertAccount(accountRow(account.key, { ...account, limit: level, sealedSecret }));
     config.insertEndpoint(endpointRow(account.id, { [account.key]: level }));
   }
   const registry = new Registry({

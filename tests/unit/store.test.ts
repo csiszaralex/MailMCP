@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GrantStore } from '../../src/store/grant-store.js';
 import { Store, type GrantRow } from '../../src/store/store.js';
-import { openTestStore, openVersion1 } from './store-fixture.js';
+import { openCurrent, openTestStore, openVersion1, openVersion2 } from './store-fixture.js';
 
 const MINUTE = 60_000;
 
@@ -252,9 +252,13 @@ describe('Store TOTP steps', () => {
 });
 
 describe('GrantStore and the schema versions', () => {
-  // The CLI reads the live file before the server has migrated it. Store itself needs version 2.
-  it.each([1, 2])('GrantStore works on a database of either version (%i)', (version) => {
-    const db = version === 1 ? openVersion1() : openTestStore().db;
+  // The CLI reads the live file before the server has migrated it. Store needs version 2 or later.
+  it.each([
+    [1, openVersion1],
+    [2, openVersion2],
+    [3, openCurrent],
+  ])('GrantStore works on a database of version %i', (version, openVersion) => {
+    const db = openVersion();
     try {
       expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: version });
       const store = new GrantStore(db);

@@ -10,11 +10,23 @@ import { SecretBox } from '../../src/store/secret-box.js';
 import { openDatabase } from '../../src/store/startup.js';
 import { backupPath, storePath } from '../../src/store/store.js';
 import { accountRow, endpointRow } from './config-row-fixture.js';
-import { openVersion2, schemaOf } from './store-fixture.js';
+import {
+  openCurrent,
+  openVersion2,
+  schemaOf,
+  SEALED_IN_VERSION_2,
+  seedVersion2,
+} from './store-fixture.js';
 
 const box = new SecretBox(Buffer.alloc(32, 1));
 const work = accountRow('work');
-const WORK = { ...work, sealedPassword: box.sealPassword('work-secret', work) };
+const WORK = { ...work, sealedSecret: box.sealSecret('work-secret', work) };
+const GOOGLE = accountRow('google', {
+  provider: 'gmail',
+  auth: 'google',
+  signInNeeded: true,
+  sealedSecret: Uint8Array.of(7, 7, 7),
+});
 
 describe('writeBackup', () => {
   let dir: string;
@@ -30,13 +42,14 @@ describe('writeBackup', () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'mailmcp-backup-'));
     path = backupPath(dir);
-    db = track(openVersion2(storePath(dir)));
+    db = track(openCurrent(storePath(dir)));
     inTransaction(db, () => {
       const store = new ConfigStore(db);
       store.setSetting('key_check', box.sealCheck());
       store.setSetting('import_done', Uint8Array.of(1));
       store.insertAccount(WORK);
       store.insertAccount(accountRow('shop'));
+      store.insertAccount(GOOGLE);
       store.insertEndpoint(endpointRow('home', { work: 'send', shop: 'read' }));
     });
   });
@@ -68,7 +81,8 @@ describe('writeBackup', () => {
     expect(schemaOf(copy)).toEqual(schemaOf(db));
     expect(copy.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'delete' });
     const store = new ConfigStore(copy);
-    expect(store.accounts().map((a) => a.key)).toEqual(['work', 'shop']);
+    expect(store.accounts().map((a) => a.key)).toEqual(['work', 'shop', 'google']);
+    expect(store.accounts()[2]).toEqual(GOOGLE);
     expect(store.setting('import_done')).toBeDefined();
     expect(box.opensCheck(store.setting('key_check') ?? new Uint8Array())).toBe(true);
   });
@@ -123,8 +137,29 @@ describe('writeBackup', () => {
     });
     track(started.db);
     const [first] = new ConfigStore(started.db).accounts();
-    expect(first && box.openPassword(first.sealedPassword, first)).toBe('work-secret');
+    expect(first && box.openSecret(first.sealedSecret, first)).toBe('work-secret');
     expect(started.db.prepare('SELECT * FROM grants').all()).toEqual([]);
+  });
+
+  it('a server starts from a backup of schema version 2', async () => {
+    const { dataKey, binding, password } = SEALED_IN_VERSION_2;
+    const restored = join(dir, 'restored');
+    mkdirSync(restored);
+    const old = openVersion2(storePath(restored));
+    // A backup is one file without a WAL.
+    old.exec('PRAGMA journal_mode = DELETE');
+    seedVersion2(old);
+    old.close();
+    const started = await openDatabase({
+      dataDir: restored,
+      box: new SecretBox(dataKey),
+      accountsFile: join(dir, 'accounts.yaml'),
+      env: {},
+    });
+    track(started.db);
+    const [first] = new ConfigStore(started.db).accounts();
+    expect(first).toMatchObject({ ...binding, auth: 'password', signInNeeded: false });
+    expect(first && new SecretBox(dataKey).openSecret(first.sealedSecret, first)).toBe(password);
   });
 
   it('keeps the previous backup when writing fails', () => {

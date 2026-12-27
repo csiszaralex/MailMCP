@@ -29,8 +29,8 @@ export interface Endpoint {
 export interface Snapshot {
   accounts: readonly AccountRow[];
   /**
-   * The accounts by key, with level = limit. The mail layer may only get these objects: a password
-   * is looked up by the object itself (PasswordLookup). Every snapshot has its own.
+   * The accounts by key, with level = limit. The mail layer may only get these objects: a secret
+   * is looked up by the object itself (Registry.secretFor). Every snapshot has its own.
    */
   mailAccounts: ReadonlyMap<string, Account>;
   /** The built-in /mcp first, then the stored ones in their order. */
@@ -41,16 +41,17 @@ export interface Snapshot {
   byResource: ReadonlyMap<string, Endpoint>;
 }
 
-/** Names every field, so the sealed password cannot come along. */
+/** Names every field, so the sealed secret cannot come along. */
 function toMailAccount(row: AccountRow): Account {
   return {
     key: row.key,
-    connectionKey: connectionKeyOf(row.sealedPassword),
+    connectionKey: connectionKeyOf(row.sealedSecret),
     id: row.id,
     name: row.name,
     address: row.address,
     username: row.username,
     provider: row.provider,
+    auth: row.auth,
     level: row.limit,
     askBeforeSend: row.askBeforeSend,
     signature: row.signature,

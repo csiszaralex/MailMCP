@@ -155,7 +155,7 @@ export function connectionOf(account: AccountInput): string {
 /** A normalized account as the connection test takes it. Only its servers and user name count. */
 export function accountToTest(account: AccountInput): Account {
   const { limit, ...rest } = account;
-  return { ...rest, key: '', connectionKey: '', level: limit, mailboxes: {} };
+  return { ...rest, key: '', connectionKey: '', auth: 'password', level: limit, mailboxes: {} };
 }
 
 /** 'limited' is stored as 'rejected': refused logins are what filled the limit. */

@@ -26,8 +26,8 @@ export const FAILURE_WINDOW_MS = 15 * 60_000;
 export type LoginSurface = 'public' | 'admin';
 
 /**
- * Adds the login failures and the used TOTP steps to the grants (D27). It needs schema version 2,
- * for the surface column.
+ * Adds the login failures and the used TOTP steps to the grants (D27). It needs schema version 2
+ * or later, for the surface column.
  */
 export class Store extends GrantStore {
   private readonly insertFailureStmt: StatementSync;

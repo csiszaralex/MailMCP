@@ -5,15 +5,15 @@ import { backup, type DatabaseSync } from 'node:sqlite';
 import { loadConfig } from '../config/load.js';
 import { newKey } from '../config/names.js';
 import type { Config } from '../config/types.js';
-import { ConfigStore, type AccountRow, type EndpointRow } from './config-store.js';
-import { createSchema, migrateFrom1, openFile, openRaw, schemaVersion } from './schema.js';
+import { ConfigStore, readSetting, type AccountRow, type EndpointRow } from './config-store.js';
+import { migrate, openFile, openRaw, SCHEMA_VERSION, schemaVersion } from './schema.js';
 import type { SecretBox } from './secret-box.js';
 import { backupPath, storePath } from './store.js';
 
 type Env = Parameters<typeof loadConfig>[1];
 
-/** The version 1 database, kept next to the live one so that the old server can run again. */
-export const V1_COPY_NAME = 'mailmcp-v1.sqlite';
+/** The database as it was at `version`, kept next to the live one so the old server can run again. */
+export const copyName = (version: number): string => `mailmcp-v${String(version)}.sqlite`;
 
 /** The backup of an earlier database, kept next to the backup of the new one. */
 export const PREVIOUS_BACKUP_NAME = 'mailmcp-previous.sqlite';
@@ -45,6 +45,8 @@ export function importRows(
       address: account.address,
       username: account.username,
       provider: account.provider,
+      auth: account.auth,
+      signInNeeded: false,
       limit: account.level,
       askBeforeSend: account.askBeforeSend,
       signature: account.signature,
@@ -52,7 +54,7 @@ export function importRows(
       imap: account.imap,
       smtp: account.smtp,
       mailboxes: account.mailboxes,
-      sealedPassword: box.sealPassword(config.passwordFor(account), account),
+      sealedSecret: box.sealSecret(config.passwordFor(account), account),
       test: null,
     })),
     endpoints: config.accounts.map((account) => ({
@@ -64,8 +66,8 @@ export function importRows(
   };
 }
 
-function assertKey(store: ConfigStore, box: SecretBox): void {
-  const check = store.setting('key_check');
+function assertKey(db: DatabaseSync, box: SecretBox): void {
+  const check = readSetting(db, 'key_check');
   if (check === undefined) throw new Error('The database has no key check value.');
   if (!box.opensCheck(check)) {
     throw new Error(
@@ -107,12 +109,12 @@ async function sync(path: string, flags: string): Promise<void> {
 }
 
 /**
- * Copies the database, WAL included, to V1_COPY_NAME. Call it with the write lock held by another
- * connection. An older copy there comes from a start that failed later, or from before a rollback,
- * so it is replaced. The copy gets its name only when it is complete.
+ * Copies the database, WAL included, to the copyName of its version. Call it with the write lock
+ * held by another connection. An older copy there comes from a start that failed later, or from
+ * before a rollback, so it is replaced. The copy gets its name only when it is complete.
  */
-async function setAside(dataDir: string): Promise<void> {
-  const copy = join(dataDir, V1_COPY_NAME);
+async function setAside(dataDir: string, version: number): Promise<void> {
+  const copy = join(dataDir, copyName(version));
   const temporary = `${copy}.tmp`;
   const temporaryFiles = [temporary, ...sideFilesOf(temporary)];
   try {
@@ -124,7 +126,7 @@ async function setAside(dataDir: string): Promise<void> {
     } finally {
       source.close();
     }
-    // Both syncs come before the migration is committed, so a power loss cannot leave a version 2
+    // Both syncs come before the migration is committed, so a power loss cannot leave a migrated
     // database without the copy. Windows needs write access to sync a file.
     await sync(temporary, 'r+');
     // SQLite would replay the WAL of an older copy into the new one.
@@ -179,7 +181,7 @@ function takeWriteLock(db: DatabaseSync): void {
 }
 
 /**
- * Opens the server's database, brings it to version 2 and takes the accounts over from
+ * Opens the server's database, brings it to SCHEMA_VERSION and takes the accounts over from
  * accounts.yaml once (D57). If it throws, the database is closed and has the content it had before.
  */
 export async function openDatabase(options: {
@@ -192,33 +194,32 @@ export async function openDatabase(options: {
   const db = openRaw(storePath(dataDir));
   try {
     const version = schemaVersion(db);
-    if (version === 2) {
-      const store = new ConfigStore(db);
-      assertKey(store, box);
-      if (store.setting('import_done') !== undefined) {
-        return { db, imported: 0, leftoverFile: existsSync(accountsFile) };
-      }
-    }
+    // Version 2 brought the settings and the accounts table (D57).
+    const hasAccounts = version >= 2;
+    const isImportDone = (): boolean => hasAccounts && readSetting(db, 'import_done') !== undefined;
+    if (hasAccounts) assertKey(db, box);
+    const importDone = isImportDone();
+    const leftoverFile = importDone && existsSync(accountsFile);
+    if (version === SCHEMA_VERSION && importDone) return { db, imported: 0, leftoverFile };
 
     // Everything that can be wrong in the file or the environment fails here, before any write.
-    const config = await readConfig(accountsFile, env);
+    // After a finished import the file does not count, whatever is in it.
+    const config = importDone ? undefined : await readConfig(accountsFile, env);
 
     // Not inTransaction, which is synchronous: the lock has to last while the copy is made. It comes
     // before the copy because another start may have migrated the database since the version was
-    // read, and copying then would replace the good copy with a version 2 database.
+    // read, and copying then would replace the good copy with a migrated database.
     takeWriteLock(db);
-    const importedMeanwhile = (): boolean =>
-      version === 2 && new ConfigStore(db).setting('import_done') !== undefined;
-    if (schemaVersion(db) !== version || importedMeanwhile()) {
+    if (schemaVersion(db) !== version || isImportDone() !== importDone) {
       throw new Error('Another process changed the database. Start again.');
     }
-    if (version === 1) await setAside(dataDir);
-    if (version !== 2) await keepPreviousBackup(dataDir);
+    if (version > 0 && version < SCHEMA_VERSION) await setAside(dataDir, version);
+    // From version 2 on the accounts stay, so the next backup holds them too.
+    if (!hasAccounts) await keepPreviousBackup(dataDir);
 
-    if (version === 0) createSchema(db);
-    if (version === 1) migrateFrom1(db);
-    const store = new ConfigStore(db); // its statements need the tables of version 2
-    if (version !== 2) store.setSetting('key_check', box.sealCheck());
+    if (version < SCHEMA_VERSION) migrate(db, version);
+    const store = new ConfigStore(db); // its statements need the newest tables
+    if (!hasAccounts) store.setSetting('key_check', box.sealCheck());
     if (config !== undefined) {
       const { accounts, endpoints } = importRows(config, box);
       for (const row of accounts) store.insertAccount(row);
@@ -227,7 +228,7 @@ export async function openDatabase(options: {
       store.setSetting('import_done', Uint8Array.of(1));
     }
     db.exec('COMMIT');
-    return { db, imported: config?.accounts.length ?? 0, leftoverFile: false };
+    return { db, imported: config?.accounts.length ?? 0, leftoverFile };
   } catch (err) {
     // Closing rolls back a transaction that is still open.
     db.close();

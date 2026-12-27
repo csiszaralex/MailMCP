@@ -15,7 +15,7 @@ import {
 } from '../config/registry.js';
 import { effectiveLevel } from '../config/levels.js';
 import { BUILT_IN_ENDPOINT_KEY, type Endpoint } from '../config/snapshot.js';
-import type { AccessLevel } from '../config/types.js';
+import type { AccessLevel, Secret } from '../config/types.js';
 import { html } from '../html.js';
 import { clientIp } from '../http/client-ip.js';
 import type { Fields } from '../http/form-body.js';
@@ -228,6 +228,8 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     const typed = form.password ?? '';
     const held = typed === '' ? session.held.find(form.held, key, connection) : undefined;
     const password = typed === '' ? held?.password : typed;
+    const secret: Secret | undefined =
+      password === undefined ? undefined : { auth: 'password', value: password };
     // The page said that the password is remembered. Falling back to the saved one would look like
     // a save of the typed one.
     const forgotten = password === undefined && (form.held ?? '') !== '';
@@ -236,7 +238,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
 
     const review = (): Record<string, FieldError> => ({
       ...formErrors,
-      ...registry.checkAccount(key, input, password !== undefined, revision),
+      ...registry.checkAccount(key, input, secret?.auth, revision),
     });
     const refuse = (errors: Record<string, FieldError>, failed?: string): Response => {
       if (errors.key !== undefined) {
@@ -257,7 +259,9 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
         heldId = session.held.hold(kept).id;
       }
       // Without the password: a changed connection needs it, and then a blank field keeps nothing.
-      const left = gone ? registry.checkAccount(key, input, false, revision).password : undefined;
+      const left = gone
+        ? registry.checkAccount(key, input, undefined, revision).password
+        : undefined;
       const texts = byFormField(
         errorTexts(t, left === undefined ? errors : { ...errors, password: left }),
       );
@@ -289,7 +293,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     }
 
     const test = outcome === null ? null : testRecord(outcome, testedAt ?? deps.clock());
-    const result = registry.saveAccount(key, input, password, test, revision);
+    const result = registry.saveAccount(key, input, secret, test, revision);
     if (!result.ok) return refuse(result.errors);
     session.held.clear();
 
@@ -484,7 +488,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     // the account still has that connection.
     const account = registry.current().mailAccounts.get(key);
     if (account === undefined) return missing(c);
-    const outcome = await deps.tester.test(account, registry.passwordFor(account));
+    const outcome = await deps.tester.test(account, registry.secretFor(account).value);
     if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
     if (!registry.current().mailAccounts.has(key)) return missing(c);
 

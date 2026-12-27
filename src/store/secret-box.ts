@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import type { Account } from '../config/types.js';
+import type { Account, AuthMethod } from '../config/types.js';
 import { MailError } from '../errors.js';
 
 export const DATA_KEY_BYTES = 32;
@@ -17,8 +17,21 @@ const CIPHERTEXT_START = TAG_START + TAG_BYTES;
 const CHECK_TEXT = 'mailmcp';
 const CHECK_AAD = Buffer.from(JSON.stringify(['mailmcp-key-check']));
 
-/** What a stored password is bound to; every field is authenticated (D55). */
-export type PasswordBinding = Pick<Account, 'key' | 'provider' | 'username' | 'imap' | 'smtp'>;
+/** What a stored secret is bound to; every field is authenticated (D55). */
+export type SecretBinding = Pick<
+  Account,
+  'key' | 'auth' | 'provider' | 'username' | 'imap' | 'smtp'
+>;
+
+/**
+ * `aad` starts the bound text, so a password never opens as a Google token or the other way round
+ * (D77). Live databases hold values sealed with these words and with the fields secretAad lists:
+ * neither may change.
+ */
+const KINDS: Record<AuthMethod, { aad: string; name: string }> = {
+  password: { aad: 'mailmcp-password', name: 'mailbox password' },
+  google: { aad: 'mailmcp-google-token', name: 'Google token' },
+};
 
 /** A new value for MAILMCP_DATA_KEY, in base64. */
 export function newDataKey(): string {
@@ -26,10 +39,10 @@ export function newDataKey(): string {
 }
 
 /** JSON quotes and separates the fields, so text cannot slide from one field into the next. */
-function passwordAad(binding: PasswordBinding): Buffer {
+function secretAad(binding: SecretBinding): Buffer {
   return Buffer.from(
     JSON.stringify([
-      'mailmcp-password',
+      KINDS[binding.auth].aad,
       binding.key,
       binding.provider,
       binding.username,
@@ -41,7 +54,7 @@ function passwordAad(binding: PasswordBinding): Buffer {
   );
 }
 
-/** Encrypts the mailbox passwords for the database with AES-256-GCM (D55). */
+/** Encrypts the mailbox passwords and the Google tokens for the database with AES-256-GCM (D55). */
 export class SecretBox {
   readonly #key: Buffer;
 
@@ -56,20 +69,20 @@ export class SecretBox {
     this.#key = key;
   }
 
-  sealPassword(password: string, binding: PasswordBinding): Uint8Array {
-    return this.#seal(password, passwordAad(binding));
+  sealSecret(value: string, binding: SecretBinding): Uint8Array {
+    return this.#seal(value, secretAad(binding));
   }
 
   /** The error is the same for every cause and has no cause attached: it must not carry a secret. */
-  openPassword(sealed: Uint8Array, binding: PasswordBinding): string {
-    const password = this.#open(sealed, passwordAad(binding));
-    if (password === undefined) {
+  openSecret(sealed: Uint8Array, binding: SecretBinding): string {
+    const value = this.#open(sealed, secretAad(binding));
+    if (value === undefined) {
       throw new MailError(
         'config_invalid',
-        'The stored mailbox password cannot be decrypted: MAILMCP_DATA_KEY, the account or the stored value has changed.',
+        `The stored ${KINDS[binding.auth].name} cannot be decrypted: MAILMCP_DATA_KEY, the account or the stored value has changed.`,
       );
     }
-    return password;
+    return value;
   }
 
   sealCheck(): Uint8Array {

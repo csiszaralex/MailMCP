@@ -24,7 +24,7 @@ function sync(path: string, flags: string): void {
 }
 
 /**
- * Writes TABLES into a new version 2 database at `file`. Not a copy of the whole database: grants
+ * Writes TABLES into a new database at `file`. Not a copy of the whole database: grants
  * and tokens must not be in it, and deleted rows would still be readable in its free pages.
  */
 function copyTables(live: string, file: string): void {

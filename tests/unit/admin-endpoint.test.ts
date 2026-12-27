@@ -117,7 +117,7 @@ const addAccount = (id: string): string => {
       limit: 'send',
       askBeforeSend: true,
     },
-    'invented password',
+    { auth: 'password', value: 'invented password' },
     null,
     undefined,
   );

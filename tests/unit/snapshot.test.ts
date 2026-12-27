@@ -16,7 +16,7 @@ const levels = (accounts: readonly Account[] | undefined): string[] | undefined 
 describe('goneConnectionKeys', () => {
   it('names the connections of deleted accounts and changed passwords only', () => {
     const sealed = (first: number): Uint8Array => Uint8Array.from({ length: 40 }, () => first);
-    const row = (key: string, first: number) => accountRow(key, { sealedPassword: sealed(first) });
+    const row = (key: string, first: number) => accountRow(key, { sealedSecret: sealed(first) });
     const previous = buildSnapshot(
       [row('kept', 1), row('changed', 2), row('gone', 3)],
       [],
@@ -93,14 +93,14 @@ describe('buildSnapshot', () => {
   it('gives the mail layer its own objects, at the limit', () => {
     const row = accountRow('a', { limit: 'send', id: 'shop', mailboxes: { sent: 'Sent' } });
     const snapshot = buildSnapshot([row], [endpointRow('x', { a: 'read' })], PUBLIC_URL);
-    const { sealedPassword, limit, test, ...shared } = row;
+    const { sealedSecret, signInNeeded, limit, test, ...shared } = row;
     const account = snapshot.mailAccounts.get('a');
-    expect(test).toBeNull();
-    // Strict: the sealed password must not travel with the account.
+    expect({ test, signInNeeded }).toEqual({ test: null, signInNeeded: false });
+    // Strict: the sealed secret must not travel with the account.
     expect(account).toStrictEqual({
       ...shared,
       level: limit,
-      connectionKey: connectionKeyOf(sealedPassword),
+      connectionKey: connectionKeyOf(sealedSecret),
     });
     for (const endpoint of snapshot.endpoints) {
       expect(endpoint.accounts).toHaveLength(1);
