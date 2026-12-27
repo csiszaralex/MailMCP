@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import type { Clock } from '../auth/tokens.js';
+import { SignInSlot } from './google-sign-in.js';
 import { PasswordSlot } from './held-password.js';
 import type { Undo } from './level-changes.js';
+import type { AccountView } from './pages/account.js';
 import type { Flash } from './pages/layout.js';
 
 /**
@@ -13,6 +15,13 @@ export const SESSION_MAX_MS = 12 * 3_600_000;
 
 const ID_BYTES = 32;
 
+/** What the page of an account shows once, after a Google sign-in that saved nothing. */
+export interface AccountDraft {
+  /** Null for a new account. */
+  accountKey: string | null;
+  view: Partial<AccountView>;
+}
+
 /** What the server keeps for one signed-in browser. */
 export interface Session {
   /** Shown on the next page, once. */
@@ -21,6 +30,9 @@ export interface Session {
   undo: Undo | null;
   /** The password typed into an account form that was not saved. */
   held: PasswordSlot;
+  /** The Google sign-in under way. */
+  signIn: SignInSlot;
+  draft: AccountDraft | null;
 }
 
 interface Entry {
@@ -44,7 +56,13 @@ export class SessionStore {
     const id = randomBytes(ID_BYTES).toString('base64url');
     const now = this.#clock();
     this.#entries.set(id, {
-      session: { flash: null, undo: null, held: new PasswordSlot(this.#clock) },
+      session: {
+        flash: null,
+        undo: null,
+        held: new PasswordSlot(this.#clock),
+        signIn: new SignInSlot(this.#clock),
+        draft: null,
+      },
       createdAt: now,
       usedAt: now,
     });
@@ -60,9 +78,11 @@ export class SessionStore {
     return entry.session;
   }
 
-  /** A held password goes at once, not with its timer. */
+  /** A held password and a pending sign-in go at once, not with their timers. */
   delete(id: string): void {
-    this.#entries.get(id)?.session.held.clear();
+    const session = this.#entries.get(id)?.session;
+    session?.held.clear();
+    session?.signIn.clear();
     this.#entries.delete(id);
   }
 

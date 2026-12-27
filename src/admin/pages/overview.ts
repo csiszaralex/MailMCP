@@ -11,6 +11,8 @@ export interface OverviewView {
   /** The signed-in clients by endpoint key, /mcp included. */
   clients: ReadonlyMap<string, GrantRow[]>;
   now: number;
+  /** Google sign-in is set up (D76). */
+  google: boolean;
 }
 
 /** A key inside an element id or a URL. It leaves no ':', which separates the parts of an id. */
@@ -75,21 +77,30 @@ export function overviewPage(ctx: PageContext, view: OverviewView): string {
   const word = (rank: number): string => t.levels[rank] ?? '';
   const does = (rank: number): string => t.does[rank] ?? '';
 
-  const head = (account: AccountRow): SafeHtml =>
-    html`<th role="columnheader" scope="col" data-part="head-${enc(account.key)}">
+  /** Not a live form: it leads to Google. site.js finds it by data-google. */
+  const signInForm = ({ key, name }: AccountRow): SafeHtml =>
+    html`<form method="post" action="/accounts/${enc(key)}/sign-in" data-google>
+      <button class="btn small" aria-label="${t.signInAgain}: ${name}">${t.signInAgain}</button>
+    </form>`;
+
+  const head = (account: AccountRow): SafeHtml => {
+    const isFailing = account.test !== null && account.test.result !== 'ok';
+    const trouble = account.signInNeeded ? t.signInNeeded : isFailing ? t.notConnected : undefined;
+    const canSignIn = view.google && account.signInNeeded;
+    return html`<th role="columnheader" scope="col" data-part="head-${enc(account.key)}">
       <b>${account.name}</b><small title="${account.address}">${account.address}</small>${
-        account.test !== null &&
-        account.test.result !== 'ok' &&
-        html`<small class="bad">${icon('warn')}${t.notConnected}</small>`
-      }<span class="tools"
-        ><a
+        trouble !== undefined && html`<small class="bad">${icon('warn')}${trouble}</small>`
+      }
+      <div class="tools">
+        <a
           class="btn small"
           href="/accounts/${enc(account.key)}"
           aria-label="${t.editAccount(account.name)}"
           >${t.edit}</a
-        ></span
-      >
+        >${canSignIn && signInForm(account)}
+      </div>
     </th>`;
+  };
 
   const limitCell = (account: AccountRow): SafeHtml => {
     const id = `limit-${enc(account.key)}`;

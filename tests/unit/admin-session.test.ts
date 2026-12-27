@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { inputOf, NEW_ACCOUNT } from '../../src/admin/account-form.js';
+import { SIGN_IN_MS, SignInSlot, type SignInTarget } from '../../src/admin/google-sign-in.js';
 import { HOLD_MS, PasswordSlot } from '../../src/admin/held-password.js';
 import { SESSION_IDLE_MS, SESSION_MAX_MS, SessionStore } from '../../src/admin/session.js';
+import { normalizeAccount } from '../../src/config/registry.js';
 
 const START = 1_800_000_000_000;
 
@@ -143,5 +146,51 @@ describe('PasswordSlot', () => {
     expect(vi.getTimerCount()).toBe(0);
     setNow(START);
     expect(late.slot.find(late.held.id, 'a', 'c')).toBeUndefined();
+  });
+});
+
+describe('SignInSlot', () => {
+  const target: SignInTarget = {
+    accountKey: null,
+    values: NEW_ACCOUNT,
+    account: normalizeAccount(inputOf(NEW_ACCOUNT, undefined).input),
+    revision: undefined,
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('forgets a sign-in after 10 minutes, by the clock and by its own timer', () => {
+    vi.useFakeTimers();
+    let now = START;
+    const slot = new SignInSlot(() => now);
+    slot.begin(target);
+    const { state } = slot.begin(target);
+    expect(vi.getTimerCount()).toBe(1);
+    now = START + SIGN_IN_MS - 1;
+    expect(slot.take(state)?.codeVerifier).toBeDefined();
+    expect(vi.getTimerCount()).toBe(0);
+
+    now = START;
+    const late = slot.begin(target);
+    now = START + SIGN_IN_MS;
+    expect(slot.take(late.state)).toBeUndefined();
+
+    now = START;
+    const left = slot.begin(target);
+    vi.advanceTimersByTime(SIGN_IN_MS);
+    expect(slot.take(left.state)).toBeUndefined();
+  });
+
+  it('forgets when the session ends', () => {
+    vi.useFakeTimers();
+    const { sessions } = setup();
+    const id = sessions.create();
+    const slot = sessions.get(id)?.signIn;
+    const { state } = slot?.begin(target) ?? { state: '' };
+    sessions.delete(id);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(slot?.take(state)).toBeUndefined();
   });
 });

@@ -695,7 +695,8 @@ describe('the test button', () => {
     beforeEach(async () => {
       test.main.db.close();
       refresh = vi.fn<GoogleOAuth['refresh']>();
-      test = createAdminTest(undefined, false, { oauth: { refresh } });
+      const oauth = { refresh, authorizationUrl: vi.fn(), exchange: vi.fn() };
+      test = createAdminTest(undefined, false, { oauth });
       cookie = await test.signIn();
       const row = account('a');
       if (row === undefined) throw new Error('no such account');
@@ -731,7 +732,7 @@ describe('the test button', () => {
       refresh.mockRejectedValue(new GoogleError('unavailable'));
       await post('/accounts/a/test', {});
       expect(account('a')).toMatchObject({ signInNeeded: false, test: { result: 'unreachable' } });
-      expect(toast(await overview())).toBe(t.tTestBad('a', t.why.unreachable(null)));
+      expect(toast(await overview())).toBe(t.tTestBad('a', t.googleFailed));
     });
   });
 

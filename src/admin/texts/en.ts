@@ -123,6 +123,31 @@ export const en: typeof hu = {
   pwForgotten:
     'The password you typed is no longer remembered. Type it again, or leave it blank to keep the one saved before.',
   pwForgottenNew: 'The password you typed is no longer remembered, so type it again.',
+  authMethod: 'Sign-in method',
+  authGoogle: 'Google sign-in',
+  authPassword: 'App password',
+  authGoogleHint:
+    "You sign in on Google's page when you save. The server never sees your password.",
+  googleGo: 'Sign in with Google',
+  signInAgain: 'Sign in again',
+  signInNeeded: 'sign-in needed',
+  signInNeededText:
+    'Google ended the access, for example after a password change or because it was revoked. Sign in again, the settings stay.',
+  googleOther: (got, expected) =>
+    `You signed in with another Google account (${got}). This account needs ${expected}.`,
+  googleScope:
+    "You did not allow access to your mail. Sign in again and leave it ticked on Google's page.",
+  googleDenied: 'The Google sign-in was interrupted, nothing was saved.',
+  googleExpired: 'The Google sign-in took too long. Start it again.',
+  googleFailed: 'Google did not accept the sign-in now. Try again later.',
+  googleNoLasting: 'Google gave no lasting access, so nothing was saved. Sign in again.',
+  googleNoAnswer: 'Google or the mail server did not answer.',
+  googleClient:
+    'Google refused the client of this server. Check the redirect address set in Google Cloud and the two Google variables of the server.',
+  googleNotSet:
+    'The Google client is not set up on this server, so this account cannot reach its mail now.',
+  googleRevoke: 'The access given at Google stays. You can revoke it here:',
+  googleContinue: 'Continue',
   stTested: (when) => `tested ${when}`,
   stUntested: 'not tested yet',
   stStale: 'changed since the last test',

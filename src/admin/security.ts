@@ -1,20 +1,38 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 
+/** What the code that shows a page tells securityHeaders about it. */
+export interface PageSecurity {
+  /** It has a button that leads to Google; browsers check the redirect of a form too (D81). */
+  hasGoogleButton?: true;
+  /** Its address holds a code that no Referer header may carry (D80). */
+  hasSecretAddress?: true;
+}
+
+const GOOGLE_ORIGIN = 'https://accounts.google.com';
+
 /** D70. The pages have no inline script or style, so 'self' is enough. */
-const SECURITY_HEADERS: Readonly<Record<string, string>> = {
-  'Content-Security-Policy':
-    "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-  'Cache-Control': 'no-store',
-  // Not no-referrer: with that a browser sends Origin: null on a form, which requestRules refuses.
-  'Referrer-Policy': 'same-origin',
-  'X-Content-Type-Options': 'nosniff',
-};
+function headersFor(page: PageSecurity): Readonly<Record<string, string>> {
+  const formAction = page.hasGoogleButton ? `'self' ${GOOGLE_ORIGIN}` : "'self'";
+  return {
+    'Content-Security-Policy': `default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`,
+    'Cache-Control': 'no-store',
+    // Not no-referrer: with that a browser sends Origin: null on a form, which requestRules refuses.
+    'Referrer-Policy': page.hasSecretAddress ? 'strict-origin' : 'same-origin',
+    'X-Content-Type-Options': 'nosniff',
+  };
+}
 
 /** Must be the first middleware: then it also covers what the later ones and onError answer. */
-export const securityHeaders: MiddlewareHandler = async (c, next) => {
+export const securityHeaders: MiddlewareHandler<{ Variables: { page: PageSecurity } }> = async (
+  c,
+  next,
+) => {
+  c.set('page', {});
   await next();
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) c.res.headers.set(name, value);
+  for (const [name, value] of Object.entries(headersFor(c.var.page))) {
+    c.res.headers.set(name, value);
+  }
 };
 
 /**

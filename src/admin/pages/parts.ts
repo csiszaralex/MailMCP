@@ -33,6 +33,14 @@ export function copyButton(t: Texts, url: string): SafeHtml {
   </button>`;
 }
 
+/** Where the owner can take the access back; the server never does (D86). */
+export function googleRevoke(t: Texts): SafeHtml {
+  return html`${t.googleRevoke}
+    <a href="https://myaccount.google.com/connections" target="_blank" rel="noreferrer"
+      >myaccount.google.com/connections</a
+    >`;
+}
+
 export interface Confirm {
   /** Unique on the page; a button with data-dialog="<id>" opens it. */
   id: string;
@@ -224,7 +232,7 @@ export function editorHead(
 }
 
 /** The buttons under a form. `applies` says who the change reaches. */
-export function formBar(t: Texts, verb: string, applies?: SafeHtml): SafeHtml {
+export function formBar(t: Texts, verb: SafeHtml | string, applies?: SafeHtml): SafeHtml {
   return html`<div class="bar">
     <button class="btn primary">${verb}</button><a class="btn" href="/" data-discard>${t.cancel}</a>
     <p class="live"><span class="dirty" hidden>${t.unsaved} </span>${applies}</p>

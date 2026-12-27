@@ -15,7 +15,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const CSP =
   "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-const STATIC = ['/site.css', '/site.js', '/favicon.svg'];
+const STATIC = ['/site.css', '/site.js', '/google-callback.js', '/favicon.svg'];
 
 const open: TestApp[] = [];
 
@@ -37,6 +37,9 @@ const ROUTES = ((): string[] => {
     'GET /sign-in',
     'POST /sign-in',
     'POST /language',
+    // They answer without a session too, see admin-google.test.ts.
+    'GET /google/callback',
+    'POST /google/callback',
     ...STATIC.map((path) => `GET ${path}`),
   ]);
   const own = app.routes
@@ -425,11 +428,12 @@ describe('admin request protection', () => {
 });
 
 describe('admin pages and files', () => {
-  it('serves the three static files without a session', async () => {
+  it('serves the static files without a session', async () => {
     const test = setup();
     for (const [name, type] of [
       ['site.css', 'text/css; charset=utf-8'],
       ['site.js', 'text/javascript; charset=utf-8'],
+      ['google-callback.js', 'text/javascript; charset=utf-8'],
       ['favicon.svg', 'image/svg+xml'],
     ] as const) {
       const response = await test.request(`/${name}`);
@@ -461,7 +465,7 @@ describe('admin pages and files', () => {
     };
     const hungarian = await page(cookie);
     expect(hungarian).toContain('Ez az oldal nem található');
-    expect(hungarian).toContain('name="back" value="/unknown?a=1"');
+    expect(hungarian).toContain('name="back" value="/unknown"');
     expect(await page(`${cookie}; lang=en`)).toContain('Nothing here');
   });
 

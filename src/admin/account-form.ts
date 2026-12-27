@@ -1,5 +1,5 @@
 import type { AccountInput, FieldError } from '../config/registry.js';
-import type { Account } from '../config/types.js';
+import type { Account, AuthMethod } from '../config/types.js';
 import type { Fields } from '../http/form-body.js';
 import type { TestOutcome } from '../mail/connection-test.js';
 import type { AccountRow, TestRecord } from '../store/config-store.js';
@@ -15,6 +15,8 @@ export interface AccountValues {
   purpose: string;
   signature: string;
   kind: 'gmail' | 'server';
+  /** Only counts for kind 'gmail', see signsInWithGoogle. */
+  auth: AuthMethod;
   address: string;
   /** Blank if it is the address. */
   user: string;
@@ -51,6 +53,7 @@ export const NEW_ACCOUNT: AccountValues = {
   purpose: '',
   signature: '',
   kind: 'gmail',
+  auth: 'password',
   address: '',
   user: '',
   imapHost: '',
@@ -87,12 +90,17 @@ export function valuesOf(row: AccountRow): AccountValues {
     purpose: row.description ?? '',
     signature: row.signature ?? '',
     kind: row.provider === 'gmail' ? 'gmail' : 'server',
+    auth: row.auth,
     address: row.address,
     user: ownUsername(row),
     ...servers,
     limit: row.limit,
     ask: row.askBeforeSend,
   };
+}
+
+export function sameValues(a: AccountValues, b: AccountValues): boolean {
+  return Object.entries(a).every(([field, value]) => b[field as keyof AccountValues] === value);
 }
 
 export function readValues(form: Fields): AccountValues {
@@ -104,6 +112,7 @@ export function readValues(form: Fields): AccountValues {
     // A form sends CRLF; the page compares this with the stored text.
     signature: text('signature').replaceAll('\r\n', '\n'),
     kind: form.kind === 'server' ? 'server' : 'gmail',
+    auth: form.auth === 'google' ? 'google' : 'password',
     address: text('address'),
     user: text('user'),
     imapHost: text('imapHost'),
@@ -114,6 +123,11 @@ export function readValues(form: Fields): AccountValues {
     // A browser leaves an empty checkbox out.
     ask: form.ask !== undefined,
   };
+}
+
+/** The method is hidden for another server, where only a password counts (D77). */
+export function signsInWithGoogle({ kind, auth }: AccountValues): boolean {
+  return kind === 'gmail' && auth === 'google';
 }
 
 /** Digits only: Number() would take '', '0x3e1' and '1e3' too. NaN is refused by Registry. */
@@ -153,9 +167,9 @@ export function connectionOf(account: AccountInput): string {
 }
 
 /** A normalized account as the connection test takes it. Only its servers and user name count. */
-export function accountToTest(account: AccountInput): Account {
+export function accountToTest(account: AccountInput, auth: AuthMethod): Account {
   const { limit, ...rest } = account;
-  return { ...rest, key: '', connectionKey: '', auth: 'password', level: limit, mailboxes: {} };
+  return { ...rest, key: '', connectionKey: '', auth, level: limit, mailboxes: {} };
 }
 
 /** 'limited' is stored as 'rejected': refused logins are what filled the limit. */
@@ -167,16 +181,18 @@ export function testRecord(outcome: TestOutcome, at: number): TestRecord {
 export function whyNot(
   t: Texts,
   outcome: TestOutcome,
-  servers: Pick<Account, 'imap' | 'smtp'>,
+  account: Pick<Account, 'imap' | 'smtp' | 'auth'>,
 ): string | undefined {
   switch (outcome.result) {
     case 'ok':
       return undefined;
     case 'unreachable':
-      // Neither of the account's servers is to blame when Google gave no token.
-      return t.why.unreachable(outcome.server === 'google' ? null : servers[outcome.server].host);
+      if (outcome.server !== 'google') return t.why.unreachable(account[outcome.server].host);
+      return outcome.clientRefused ? t.googleClient : t.googleFailed;
     case 'rejected':
+      // The other text blames the app password, which a Google account does not have.
+      return account.auth === 'google' ? t.googleFailed : t.why.rejected;
     case 'limited':
-      return t.why[outcome.result];
+      return t.why.limited;
   }
 }

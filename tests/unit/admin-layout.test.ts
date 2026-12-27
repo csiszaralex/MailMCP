@@ -15,6 +15,7 @@ const PAGES = (['hu', 'en'] as const).flatMap((language) => [
   layout(context(language), 'Title', html`<p>body</p>`, { bare: true }),
   signInPage(context(language), null),
   signInPage(context(language), { kind: 'failed' }),
+  signInPage(context(language), { kind: 'google' }),
   signInPage(context(language), { kind: 'blocked', retryAfterSeconds: 90 }),
 ]);
 

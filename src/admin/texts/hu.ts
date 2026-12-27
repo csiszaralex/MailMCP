@@ -135,6 +135,34 @@ export const hu = {
     'Az imént beírt jelszót már nem őrizzük. Írd be újra, vagy hagyd üresen, és a korábban elmentett marad érvényben.',
   /** The same for a new account, which has no saved password. */
   pwForgottenNew: 'Az imént beírt jelszót már nem őrizzük, ezért írd be újra.',
+  authMethod: 'Belépés módja',
+  authGoogle: 'Google-bejelentkezés',
+  authPassword: 'Alkalmazásjelszó',
+  authGoogleHint: 'Mentéskor a Google oldalán lépsz be. A jelszavadat a szerver nem látja.',
+  googleGo: 'Belépés Google-lel',
+  signInAgain: 'Belépés újra',
+  signInNeeded: 'Újra be kell lépni',
+  signInNeededText:
+    'A Google megszüntette a hozzáférést, például jelszóváltás vagy visszavonás miatt. Lépj be újra, a beállítások megmaradnak.',
+  googleOther: (got: string, expected: string) =>
+    `Másik Google-fiókkal léptél be (${got}). Ehhez a fiókhoz ezzel kell: ${expected}.`,
+  googleScope:
+    'Nem engedélyezted a levelek elérését. Lépj be újra, és a Google oldalán hagyd bepipálva.',
+  googleDenied: 'A Google-belépés megszakadt, semmi nem mentődött.',
+  googleExpired: 'A Google-belépés ideje lejárt. Indítsd el újra.',
+  googleFailed: 'A Google most nem fogadta el a belépést. Próbáld újra később.',
+  googleNoLasting:
+    'A Google nem adott tartós hozzáférést, ezért semmi nem mentődött. Lépj be újra.',
+  /** Of a stored test result, which does not say which of the two it was. */
+  googleNoAnswer: 'A Google vagy a levelezőszerver nem válaszolt.',
+  googleClient:
+    'A Google elutasította a szerver kliensét. Ellenőrizd a Google Cloudban beállított átirányítási címet és a szerver két Google változóját.',
+  googleNotSet:
+    'A szerveren nincs beállítva a Google kliens, ezért ez a fiók most nem éri el a leveleket.',
+  /** The link to Google's page comes after it. */
+  googleRevoke: 'A Google-nél megadott hozzáférés ettől még megmarad. Itt vonhatod vissza:',
+  /** On the page that sends the answer of Google on, for a browser without JavaScript. */
+  googleContinue: 'Folytatás',
   stTested: (when: string) => `tesztelve: ${when}`,
   stUntested: 'még nincs tesztelve',
   stStale: 'a legutóbbi teszt óta módosult',
