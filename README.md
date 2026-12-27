@@ -2,13 +2,44 @@
 
 Távoli MCP szerver, amelyen keresztül a Claude egyszerre több postafiókot kezel: Gmailt, Google Workspace-t és bármilyen IMAP/SMTP fiókot. A képességei a Claude beépített Gmail connectoráét követik (keresés, olvasás, mellékletek, piszkozatok, címkék, kuka, küldés), csak nem egy, hanem tetszőleges számú fiókra.
 
-> **Állapot:** 4. fázis: a szerver Docker image-ként készül a CI-ben, és reverse proxy mögött fut. Élesben átvéve a claude.ai connectorral és a Claude Code-dal (2026-11-28).
+> **Állapot:** 5. fázis: a fiókok, a végpontok és a jogosultságok a szerver saját admin felületén állíthatók. A 4. fázis (Docker image, reverse proxy) élesben átvéve a claude.ai connectorral és a Claude Code-dal (2026-11-28).
 
 ## Mire jó
 
-- **claude.ai connectorként** minden fiók egy helyen látszik, és a keresés egyszerre több fiókban is fut.
-- **Claude Code-ban mappánként** pontosan egy fiók csatolható. Így egy projektmappa csak a hozzá tartozó postafiókot látja.
-- **Fiókonkénti jogosultsági szint:** `read` (csak olvasás), `draft` (piszkozat és rendszerezés, küldés nélkül), `send` (minden).
+- **claude.ai connectorként** a `/mcp` cím minden fiókot egy helyen ad, és a keresés egyszerre több fiókban is fut.
+- **Saját végpontok** (`/mcp/<slug>`): mindegyik csak a hozzárendelt fiókokat éri el. Egyfiókos végponttal egy projektmappa a Claude Code-ban csak a hozzá tartozó postafiókot látja.
+- **Jogosultságok** fiókonként és végpontonként: Nincs, Olvasás, Piszkozat, Küldés.
+- **Admin felület** a fiókok, a végpontok és a bejelentkezett kliensek kezeléséhez.
+
+## Fiókok, végpontok, jogosultságok
+
+Az admin felület csak akkor indul el, ha a `MAILMCP_ADMIN_URL` meg van adva. Ugyanazzal a jelszóval és TOTP kóddal lehet belépni, mint a kliensek bejelentkező oldalán. Minden kód egyszer használható, ezért egy másik belépéshez meg kell várni a következőt.
+
+- **Fiók:** megjelenő név, az AI azonosítója, mire való, aláírás, a kapcsolat adatai és az alkalmazásjelszó. A jelszó titkosítva tárolódik, és nem olvasható vissza. Új jelszó mentése előtt a szerver kipróbálja a kapcsolatot, és sikertelen teszt után csak külön gombbal ment.
+- **Végpont:** név, URL, és fiókonként egy szint.
+
+A négy szint:
+
+| Szint     | Mit tehet az AI                                                      |
+| --------- | -------------------------------------------------------------------- |
+| Nincs     | Nem fér hozzá a fiókhoz                                              |
+| Olvasás   | Kereshet és olvashat a levelek között                                |
+| Piszkozat | Piszkozatot is írhat, címkézhet, áthelyezhet, kukába és spambe tehet |
+| Küldés    | Küldhet, válaszolhat és továbbíthat is                               |
+
+A fióknak **felső határa** van (Olvasás, Piszkozat vagy Küldés), a végpontnak fiókonként saját beállítása. A kettő közül az alacsonyabb érvényes. A beépített `/mcp` minden fiókot a felső határáig ér el. Az új fiók felső határa alapból Olvasás, és a `/mcp` azonnal eléri, a többi végpont csak akkor, ha hozzáférést adsz neki.
+
+A módosítás újraindítás nélkül, a következő kéréstől érvényes. Az új eszközöket a kliens csak az eszközlista frissítése után látja (a claude.ai-ban a connector menüjének „Refresh tools list” pontja).
+
+### A „Küldés előtt mindig kérdezzen” korlátja
+
+Ez a kapcsoló kérés a kliensnek, nem tiltás a szerveren.
+
+- A jelzés a `send`, `reply` és `forward` eszközre kerül, nem fiókra. Ha a végponton egy Küldés szintű fióknál be van kapcsolva, a kliens a többi fiók küldése előtt is kérdez.
+- A Claude Code [dokumentációja szerint](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool) ilyenkor minden hívás előtt jóváhagyást kér. A claude.ai-ra nincs ilyen leírás, ott a connector beállítása számít.
+- Csak azután hat, hogy a kliens frissítette az eszközlistát.
+
+Ha egy fiókból soha nem mehet ki levél, állítsd Küldés alatti szintre.
 
 ## Csatolás
 
@@ -22,7 +53,7 @@ https://mailmcp.example.com/mcp
 
 Az első használatkor a szerver bejelentkező oldala nyílik meg (jelszó és TOTP).
 
-A `/mcp` cím minden fiókot egy connectorban ad, közös engedélyekkel. Ha fiókonként más engedély kell (például a személyes fióknál mindig kérdezzen, a cégesnél a piszkozatot engedje), adj hozzá fiókonként egy connectort a `https://mailmcp.example.com/mcp/<fiók-id>` címmel és beszédes névvel, például „MailMCP Personal”. Az engedélyeket a connector oldalán, eszközönként lehet beállítani. Minden connector külön bejelentkezést kér.
+A `/mcp` cím minden fiókot egy connectorban ad, közös engedélyekkel. Ha fiókonként más engedély kell (például a személyes fióknál mindig kérdezzen, a cégesnél a piszkozatot engedje), vegyél fel a felületen egy-egy végpontot, és add hozzá mindegyiket külön connectorként, beszédes névvel, például „MailMCP Personal”. Az engedélyeket a connector oldalán, eszközönként lehet beállítani. Minden connector külön bejelentkezést kér.
 
 Soha ne lépj be olyan bejelentkező oldalon, amelyet nem te nyitottál meg a Claude-ból: egy idegen link a saját programjának kérhet így hozzáférést.
 
@@ -41,7 +72,7 @@ A mappa gyökerében egy `.mcp.json`:
 }
 ```
 
-Az URL végén a fiók azonosítója áll. Ezen a címen a szerver csak azt az egy fiókot mutatja, és a kiadott token máshol nem érvényes. A fájlban nincs titok, nyugodtan commitolható.
+Az URL a felületen felvett végpont címe (itt egy egyetlen fiókot elérő végpont). Ezen a címen a szerver csak a végpont fiókjait mutatja, és a kiadott token máshol nem érvényes. A fájlban nincs titok, nyugodtan commitolható.
 
 ## Lokális futtatás
 
@@ -49,46 +80,70 @@ A hitelesítés lokálisan is be van kapcsolva: minden kliens a szerver bejelent
 
 Node 26.13 vagy újabb kell. fnm-mel a `fnm use` a `.node-version` fájl alapján választja ki.
 
-1. `cp accounts.example.yaml accounts.yaml`, és töltsd ki a saját fiókjaiddal (ez a fájl gitignore-olt).
-2. `cp .env.example .env`, és írd be minden fiókhoz az alkalmazásjelszót (ez a fájl is gitignore-olt). A változók nevének szabálya a `.env.example` elején van. Élesben ugyanezek a változók a deploy env fájljából jönnek.
-3. `pnpm install`
-4. `pnpm cli hash-password`: rejtve kétszer bekéri a bejelentkezési jelszót (legalább 12 karakter), és kiírja a hash-t. Ez kerül a `.env` `MAILMCP_ADMIN_PASSWORD_HASH` sorába.
-5. `pnpm cli totp-setup`: az első sor a `MAILMCP_TOTP_SECRET` értéke, a második `otpauth://` sort a Bitwarden vagy egy authenticator app veszi fel.
-6. `pnpm dev`. A `.env.example` szerinti `MAILMCP_PUBLIC_URL=http://127.0.0.1:8787` lokálisan jó így.
-7. Claude Code-ban: `claude mcp add --transport http mail-local http://127.0.0.1:8787/mcp`, vagy egy fiókhoz: `.../mcp/<fiók-id>`. Az első híváskor a Claude Code böngészőben nyitja meg a bejelentkező oldalt.
+1. `cp .env.example .env` (ez a fájl gitignore-olt).
+2. `pnpm install`
+3. `pnpm cli hash-password`: rejtve kétszer bekéri a bejelentkezési jelszót (legalább 12 karakter), és kiírja a hash-t. Ez kerül a `.env` `MAILMCP_ADMIN_PASSWORD_HASH` sorába.
+4. `pnpm cli totp-setup`: az első sor a `MAILMCP_TOTP_SECRET` értéke, a második `otpauth://` sort a Bitwarden vagy egy authenticator app veszi fel.
+5. `pnpm cli data-key`: a kiírt érték a `MAILMCP_DATA_KEY`. A kulcs nélkül a mentett jelszavak és a mentés is használhatatlan, ezért tarts róla másolatot a mentéstől külön.
+6. A `.env`-ben vedd ki a megjegyzésjelet a `MAILMCP_ADMIN_URL=http://127.0.0.1:8788` sor elől.
+7. `pnpm dev`. A `.env.example` szerinti `MAILMCP_PUBLIC_URL=http://127.0.0.1:8787` lokálisan jó így.
+8. Nyisd meg a `http://127.0.0.1:8788` címet (pontosan ezt, a `localhost` nem jó), lépj be, és vedd fel a fiókokat.
+9. Claude Code-ban: `claude mcp add --transport http mail-local http://127.0.0.1:8787/mcp`, vagy egy végponthoz: `.../mcp/<slug>`. Az első híváskor a Claude Code böngészőben nyitja meg a bejelentkező oldalt.
 
-A fiók szintjét az `accounts.yaml` fiókonkénti `level` mezője adja (`read`, `draft`, `send`). Küldeni csak `send` szinten lehet.
+Ha a `data/` könyvtárban már van adatbázis egy korábbi verzióból, az első indítás megemeli a sémáját, a régit pedig `data/mailmcp-v1.sqlite` néven félreteszi. A korábbi verzió a megemelt adatbázissal nem indul el.
 
 Tesztlevelet csak a saját címed `+mailmcp-<bármi>` alakjára küldj, soha valódi másik címzettnek.
 
-A belépések listája: `pnpm cli tokens list`. Egy belépés visszavonása: `pnpm cli tokens revoke <id>`; utána az a kliens újra bejelentkezést kér. Az adatbázis a `data/` könyvtárban van (`MAILMCP_DATA_DIR`).
+A belépések a felületen láthatók és kijelentkeztethetők. Parancssorból: `pnpm cli tokens list`, illetve `pnpm cli tokens revoke <id>`; utána az a kliens újra bejelentkezést kér. Az adatbázis a `data/` könyvtárban van (`MAILMCP_DATA_DIR`).
 
-`MAILMCP_DEBUG=1` bekapcsolja az IMAP és SMTP protokoll naplóját a stderr-en (a jelszót az imapflow és a nodemailer is kitakarja). A napló a levéltartalmat is kiírja, ezért csak lokális hibakereséshez való: a szerver csak akkor indul el vele, ha a `MAILMCP_PUBLIC_URL` és a `MAILMCP_HOST` is loopback cím. Az induló sor jelzi, hogy be van kapcsolva. Alapértelmezés: `0`.
+`MAILMCP_DEBUG=1` bekapcsolja az IMAP és SMTP protokoll naplóját a stderr-en (a jelszót az imapflow és a nodemailer is kitakarja). A napló a levéltartalmat is kiírja, ezért csak lokális hibakereséshez való: a szerver csak akkor indul el vele, ha a `MAILMCP_PUBLIC_URL`, a `MAILMCP_HOST` és a beállított `MAILMCP_ADMIN_URL` is loopback cím. Az induló sor jelzi, hogy be van kapcsolva. Alapértelmezés: `0`.
 
 Fejlesztéshez: `pnpm test` (Docker kell a GreenMail integrációs tesztekhez), `pnpm test:unit` (Docker nélkül), `pnpm format:check`.
+
+### Fiókok átvétele `accounts.yaml`-ból (nem kötelező)
+
+A korábbi verziók fájlból olvasták a fiókokat. A szerver ezt egyszer, induláskor veszi át: `cp accounts.example.yaml accounts.yaml`, töltsd ki, és írd be a `.env`-be fiókonként az alkalmazásjelszót (a változók nevének szabálya a `.env.example` végén van). Minden fiókhoz egy ugyanolyan nevű végpont is készül. Az átvétel után a fájl nem számít, és nem történik meg, ha már vettél fel fiókot vagy végpontot a felületen. Részletek: [admin specifikáció](docs/superpowers/specs/2026-12-26-admin-design.md), D57.
 
 ## Konténer
 
 A CI a main ág pushaiból image-et épít: `ghcr.io/csiszaralex/mailmcp`, `:latest` és `:sha-<commit>` címkével. Lokálisan: `docker build -t mailmcp .`
 
-- A beállítások ugyanazok a környezeti változók, mint lokálisan (a spec „Beállítások” táblája és a `.env.example`). Az image alapértékei: `MAILMCP_HOST=0.0.0.0`, `MAILMCP_DATA_DIR=/data`, `MAILMCP_ACCOUNTS_FILE=/config/accounts.yaml`. A `MAILMCP_PUBLIC_URL` a reverse proxy nyilvános `https://` címe, reverse proxy mögött `MAILMCP_BEHIND_PROXY=1` kell.
-- Kötetek: a `/data` named volume (a SQLite adatbázis), az `accounts.yaml` csak olvashatóan a `/config/accounts.yaml` helyre.
+- A beállítások ugyanazok a környezeti változók, mint lokálisan (a [fő specifikáció](docs/superpowers/specs/2026-11-22-mailmcp-design.md) „Beállítások” táblája és a `.env.example`). Az image alapértékei: `MAILMCP_HOST=0.0.0.0`, `MAILMCP_DATA_DIR=/data`, `MAILMCP_ACCOUNTS_FILE=/config/accounts.yaml`. A `MAILMCP_PUBLIC_URL` a reverse proxy nyilvános `https://` címe.
+- Két port van. A `8787` a nyilvános MCP és OAuth végpontoké. A `8788` (`MAILMCP_ADMIN_PORT`) az admin felületé, és csak beállított `MAILMCP_ADMIN_URL` mellett nyílik meg. **Az admin port soha nem kerülhet nyilvános hostnévre:** saját hostnevet kapjon, amely csak privát hálózatról (például VPN-ről) érhető el. A `MAILMCP_ADMIN_URL` ez a `https://` cím, a hostneve nem lehet azonos a nyilvánoséval.
+- Reverse proxy mögött `MAILMCP_BEHIND_PROXY=1` kell, és a proxy a valódi kliens címét adja tovább az `X-Forwarded-For` utolsó elemeként. Az öt hibás belépés utáni tiltás címenként a két porton közös: ha minden kérés a proxy címéről látszik jönni, egy kívülről jövő próbálkozás az adminból is kizár.
+- Kötetek: a `/data` named volume (az adatbázis és a mentése). Az `accounts.yaml` csak az átvételhez kell, csak olvashatóan a `/config/accounts.yaml` helyre. Utána a csatolást a fájllal együtt vedd ki, különben a Docker könyvtárat hoz létre a helyén.
 - A konténer nem root felhasználóval fut, és csak olvasható fájlrendszerrel is működik (`read_only`, tmpfs a `/tmp`-re).
 - A healthcheck az image része: `node dist/cli.js health`.
-- A CLI a konténerben: `docker compose exec <szolgáltatás> node dist/cli.js tokens list`. A `hash-password` és a `totp-setup` lokálisan is futtatható (`pnpm cli`), az eredmény ugyanaz. Compose env fájlban az argon2 hash `$` jeleit `$$`-ra kell cserélni.
+- A CLI a konténerben: `docker compose exec <szolgáltatás> node dist/cli.js tokens list`. A `hash-password`, a `totp-setup` és a `data-key` lokálisan is futtatható (`pnpm cli`). Compose env fájlban az argon2 hash `$` jeleit `$$`-ra kell cserélni.
+
+## Mentés és visszaállítás
+
+A szerver maga ír mentést a `<MAILMCP_DATA_DIR>/backup/mailmcp.sqlite` fájlba (konténerben `/data/backup/mailmcp.sqlite`): induláskor, naponta, és módosítás után egy percen belül. Benne vannak a fiókok (titkosított jelszóval), a végpontok és a szintek, a bejelentkezések és a tokenek nincsenek benne. Ezt a fájlt vigye el a napi mentés a köteten kívülre, a szervert nem kell hozzá leállítani.
+
+**A `MAILMCP_DATA_KEY` nélkül a mentett jelszavak és a mentés is használhatatlan.** A kulcsról a mentéstől elkülönítve tarts másolatot.
+
+Visszaállítás:
+
+1. Állítsd le a szervert.
+2. Másold a mentést a `mailmcp.sqlite` helyére az adatkönyvtárban, és töröld mellőle a `mailmcp.sqlite-wal` és a `mailmcp.sqlite-shm` fájlt, ha ott van. A fájlt a szerver felhasználója tudja írni (konténerben uid 1000).
+3. Indítsd el a szervert ugyanazzal a `MAILMCP_DATA_KEY` értékkel.
+4. Minden kliensben lépj be újra. A mentés óta végzett módosítások elvesznek.
+
+Ne indítsd el a szervert, amíg a mentés nincs a helyén: induláskor azonnal új mentést ír, és egy üres adatbázis felülírná a meglévőt.
 
 ## Hogyan működik
 
 - Egyetlen Node folyamat Docker konténerben, reverse proxy mögött, Streamable HTTP transzporttal.
 - Minden fiók IMAP-on és SMTP-n érhető el, fiókonkénti alkalmazásjelszóval. Gmailnél a szerver a Gmail saját IMAP kiterjesztéseit használja, ezért a keresés a megszokott Gmail szintaxissal megy (`from:`, `has:attachment`, `newer_than:7d`).
+- A fiókok és a végpontok SQLite adatbázisban vannak, a jelszavak titkosítva.
 - A szerver nem tárol és nem indexel levelet.
 - A Claude kliensek OAuth-tal lépnek be (PKCE, Client ID Metadata Document, erőforráshoz kötött tokenek).
 
-A részletek, a döntések indoklásával együtt, a [specben](docs/superpowers/specs/2026-11-22-mailmcp-design.md) vannak.
+A részletek, a döntések indoklásával együtt, a [fő specifikációban](docs/superpowers/specs/2026-11-22-mailmcp-design.md) és az [admin specifikációban](docs/superpowers/specs/2026-12-26-admin-design.md) vannak.
 
 ## Amit szándékosan nem tud
 
-- **POP3:** a POP3 csak letölti a beérkezett leveleket, nincsenek benne mappák, címkék, jelzők és szerveroldali keresés. Ezek pótlásához saját levélindex kellene, ami nagyjából megduplázná a projektet. Indoklás: a spec D3 döntése.
+- **POP3:** a POP3 csak letölti a beérkezett leveleket, nincsenek benne mappák, címkék, jelzők és szerveroldali keresés. Ezek pótlásához saját levélindex kellene, ami nagyjából megduplázná a projektet. Indoklás: a fő specifikáció D3 döntése.
 - **Végleges törlés:** a levél legfeljebb a kukába kerül, ahogy a Claude Gmail connectorában is.
 
-A tervezett bővítések (Gmail API adapter, XOAUTH2, több felhasználó) a spec „Feature requestek” fejezetében vannak.
+A tervezett bővítések: levélszűrő (6. fázis) és Google bejelentkezés alkalmazásjelszó helyett (XOAUTH2, 7. fázis). A többi ötlet a fő specifikáció „Feature requestek” fejezetében van.

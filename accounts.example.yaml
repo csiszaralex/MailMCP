@@ -1,8 +1,8 @@
-# Copy to accounts.yaml (gitignored). Passwords never go here:
+# Optional, only for the one-time import at a start (accounts are otherwise added in the admin
+# interface). Copy to accounts.yaml (gitignored). Passwords never go here:
 # put one app password per account into .env instead, see .env.example.
-owner: alex
 accounts:
-  - id: personal # [a-z0-9-], used in the URL: /mcp/personal
+  - id: personal # [a-z0-9-], becomes the endpoint URL too: /mcp/personal
     address: personal@example.com # your Gmail or Google Workspace address
     provider: gmail # IMAP/SMTP hosts are filled in automatically
     level: send # read | draft | send
