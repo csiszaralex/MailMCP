@@ -10,7 +10,7 @@ import {
 } from '../../src/config/registry.js';
 import type { TestOutcome } from '../../src/mail/connection-test.js';
 import type { AccountRow } from '../../src/store/config-store.js';
-import { createAdminTest, type AdminTest } from './admin-fixture.js';
+import { createAdminTest, formOf, unescape, type AdminTest } from './admin-fixture.js';
 import { CLAUDE_CODE_ID, PUBLIC_URL } from './auth-fixture.js';
 
 /** What the two accounts of the fixture have. */
@@ -44,36 +44,6 @@ function passwordOf(key: string): string {
   const stored = test.main.registry.current().mailAccounts.get(key);
   if (stored === undefined) throw new Error('no such account');
   return test.main.registry.passwordFor(stored);
-}
-
-const unescape = (text: string): string =>
-  text
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
-    .replaceAll('&amp;', '&');
-const attribute = (tag: string, name: string): string | undefined => {
-  const value = new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1];
-  return value === undefined ? undefined : unescape(value);
-};
-
-/** The fields a browser would send from the account form of a page. */
-function formOf(page: string): Form {
-  const editor = /<form[^>]*\sid="editor"[\s\S]*?<\/form>/.exec(page)?.[0] ?? '';
-  expect(editor, 'the page has an account form').not.toBe('');
-  const form: Form = {};
-  for (const [tag] of editor.matchAll(/<input[^>]*>/g)) {
-    const name = attribute(tag, 'name');
-    const type = attribute(tag, 'type');
-    if (name === undefined) continue;
-    if ((type === 'radio' || type === 'checkbox') && !/\schecked[\s/>]/.test(tag)) continue;
-    form[name] = attribute(tag, 'value') ?? (type === 'checkbox' ? 'on' : '');
-  }
-  const signature = /<textarea[^>]*>([\s\S]*?)<\/textarea\s*>/.exec(editor)?.[1] ?? '';
-  // As a browser reads and sends it.
-  form.signature = unescape(signature).replace(/^\n/, '').replaceAll('\n', '\r\n');
-  return form;
 }
 
 async function open(path: string): Promise<Form> {
