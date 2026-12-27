@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { parseJsonText } from '../boundary.js';
 import { isLoopbackHost } from '../config/runtime.js';
+import { readLimitedText } from '../limited-text.js';
 import type { Clock } from './tokens.js';
 
 /**
@@ -59,35 +60,6 @@ function allowedClientUrl(clientId: string, allowed: readonly string[]): URL | u
   if (!allowed.includes(clientId) || !URL.canParse(clientId)) return undefined;
   const url = new URL(clientId);
   return url.href === clientId && url.protocol === 'https:' ? url : undefined;
-}
-
-async function readLimitedText(response: Response, host: string): Promise<string> {
-  const tooLarge = (): CimdError =>
-    new CimdError(`Client metadata from ${host} is larger than ${String(CIMD_MAX_BYTES)} bytes.`);
-  const declared = Number(response.headers.get('content-length') ?? NaN);
-  if (declared > CIMD_MAX_BYTES) {
-    await response.body?.cancel();
-    throw tooLarge();
-  }
-  if (response.body === null) return '';
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const chunk = await reader.read();
-    if (chunk.done) break;
-    // The reader's chunks are typed `any` here; a fetch Response streams Uint8Array chunks.
-    if (!(chunk.value instanceof Uint8Array))
-      throw new TypeError('response body chunk is not bytes');
-    const value = chunk.value;
-    total += value.byteLength;
-    if (total > CIMD_MAX_BYTES) {
-      await reader.cancel();
-      throw tooLarge();
-    }
-    chunks.push(value);
-  }
-  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
 }
 
 export class CimdResolver {
@@ -172,7 +144,14 @@ export class CimdResolver {
           `Client metadata from ${host} answered HTTP ${String(response.status)}.`,
         );
       }
-      text = await readLimitedText(response, host);
+      text = await readLimitedText(
+        response,
+        CIMD_MAX_BYTES,
+        () =>
+          new CimdError(
+            `Client metadata from ${host} is larger than ${String(CIMD_MAX_BYTES)} bytes.`,
+          ),
+      );
     } catch (err) {
       if (err instanceof CimdError) throw err;
       throw new CimdError(`Client metadata from ${host} could not be fetched.`);

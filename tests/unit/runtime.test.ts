@@ -292,6 +292,34 @@ describe('loadRuntime with an admin interface', () => {
   });
 });
 
+describe('loadRuntime with a Google client', () => {
+  const ID = 'MAILMCP_GOOGLE_CLIENT_ID';
+  const SECRET_NAME = 'MAILMCP_GOOGLE_CLIENT_SECRET';
+
+  it('reads both variables', () => {
+    expect(loadRuntime({ ...BASE, [ID]: 'client-1', [SECRET_NAME]: 'secret-1' }).google).toEqual({
+      clientId: 'client-1',
+      clientSecret: 'secret-1',
+    });
+  });
+
+  it('has none when both are unset or empty', () => {
+    expect(loadRuntime(BASE).google).toBeUndefined();
+    expect(loadRuntime({ ...BASE, [ID]: '', [SECRET_NAME]: '' }).google).toBeUndefined();
+  });
+
+  it.each([
+    [ID, SECRET_NAME],
+    [SECRET_NAME, ID],
+  ])('refuses %s alone, naming the missing one and quoting no value', (present, missing) => {
+    for (const empty of [undefined, '']) {
+      const err = failure({ ...BASE, [present]: 'value-1', [missing]: empty });
+      expect(err.code).toBe('config_invalid');
+      expect(err.message).toBe(`${missing} is required when ${present} is set.`);
+    }
+  });
+});
+
 describe('isLoopbackHost', () => {
   it('recognises the loopback names', () => {
     for (const host of ['127.0.0.1', 'localhost', '::1', '[::1]']) {
