@@ -487,6 +487,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
         name: saved?.name ?? '',
         slug: saved?.slug ?? '',
         access: saved?.own ?? new Map(),
+        filters: new Map(),
       },
       revision: saved === undefined ? undefined : endpointRevision(saved),
       snapshot: registry.current(),
@@ -675,7 +676,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     return goToGoogle(c, google, {
       accountKey: key,
       values: valuesOf(saved),
-      account: normalizeAccount(saved),
+      account: normalizeAccount({ ...saved, filter: 'keep' }),
       revision: accountRevision(saved),
     });
   });

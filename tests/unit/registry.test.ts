@@ -10,14 +10,28 @@ import {
   Registry,
   type AccountInput,
   type EndpointInput,
+  type FilterInput,
   type Result,
 } from '../../src/config/registry.js';
-import { BUILT_IN_ENDPOINT_KEY, type Snapshot } from '../../src/config/snapshot.js';
+import {
+  BUILT_IN_ENDPOINT_KEY,
+  type AccountFilter,
+  type Snapshot,
+} from '../../src/config/snapshot.js';
 import type { AccessLevel, Account, Secret } from '../../src/config/types.js';
 import { ConfigStore, type AccountRow } from '../../src/store/config-store.js';
 import { GrantStore } from '../../src/store/grant-store.js';
 import { DATA_KEY_BYTES, SecretBox } from '../../src/store/secret-box.js';
-import { accountRow, endpointRow } from './config-row-fixture.js';
+import { MAX_CONDITIONS, type FilterRule } from '../../src/filter/rule.js';
+import { OwnDrafts } from '../../src/store/own-drafts.js';
+import {
+  accountRow,
+  BROKEN_JSON,
+  EMPTY_RULE,
+  endpointRow,
+  ruleFrom,
+  storedRule,
+} from './config-row-fixture.js';
 import { openCurrent } from './store-fixture.js';
 
 const PUBLIC_URL = new URL('https://mail.example.com');
@@ -70,12 +84,22 @@ function input(id: string, overrides: Partial<AccountInput> = {}): AccountInput 
     signature: undefined,
     limit: 'read',
     askBeforeSend: true,
+    filter: 'keep',
     ...overrides,
   };
 }
 
-function endpoint(slug: string, access: Record<string, AccessLevel> = {}): EndpointInput {
-  return { slug, name: `Name ${slug}`, access: new Map(Object.entries(access)) };
+function endpoint(
+  slug: string,
+  access: Record<string, AccessLevel> = {},
+  filters: Record<string, FilterInput> = {},
+): EndpointInput {
+  return {
+    slug,
+    name: `Name ${slug}`,
+    access: new Map(Object.entries(access)),
+    filters: new Map(Object.entries(filters)),
+  };
 }
 
 /** An app password as the form gives it. */
@@ -104,9 +128,15 @@ function row(key: string): AccountRow | undefined {
 
 /** Every table a change can write, as stored. */
 const stored = (): object =>
-  ['accounts', 'endpoints', 'endpoint_access', 'settings', 'grants'].map((table) =>
-    db.prepare(`SELECT * FROM ${table}`).all(),
-  );
+  [
+    'accounts',
+    'endpoints',
+    'endpoint_access',
+    'endpoint_filters',
+    'own_drafts',
+    'settings',
+    'grants',
+  ].map((table) => db.prepare(`SELECT * FROM ${table}`).all());
 
 const levelsAt = (path: string): Record<string, AccessLevel> =>
   Object.fromEntries(
@@ -133,7 +163,7 @@ function signIn(id: string, resource: string, refreshToken = true): void {
 const isRevoked = (id: string): boolean => grants.findGrant(id)?.revokedAt === NOW;
 
 /** One change per connection field, against input(). */
-const CHANGED: Record<(typeof CONNECTION_FIELDS)[number], Partial<AccountInput>> = {
+const CHANGED: Record<(typeof CONNECTION_FIELDS)[number], Partial<Omit<AccountInput, 'filter'>>> = {
   address: { address: 'other@example.org' },
   provider: { provider: 'gmail' },
   username: { username: 'other' },
@@ -584,9 +614,9 @@ describe('Registry saves from an old form', () => {
   });
 
   it('every setting counts in the revision, the order of the access does not', () => {
-    const base = accountRow('k', input('shop'));
+    const base = accountRow('k', { ...input('shop'), filter: null });
     const sealedSecret = box.sealSecret(PASSWORD, base);
-    const changes: Partial<AccountInput>[] = [
+    const changes: Partial<AccountRow>[] = [
       {},
       ...Object.values(CHANGED),
       { id: 'x' },
@@ -595,12 +625,14 @@ describe('Registry saves from an old form', () => {
       { signature: 'x' },
       { limit: 'draft' },
       { askBeforeSend: false },
+      { filter: storedRule(ruleFrom('x')) },
+      { filter: storedRule(ruleFrom('y')) },
     ];
     const revisions = changes.map((c) => accountRevision({ ...base, sealedSecret, ...c }));
     expect(new Set(revisions).size).toBe(changes.length);
 
     const own = (entries: [string, AccessLevel][]): string =>
-      endpointRevision({ slug: 's', name: 'n', own: new Map(entries) });
+      endpointRevision({ slug: 's', name: 'n', own: new Map(entries), ownFilters: new Map() });
     const ab = own([
       ['a', 'read'],
       ['b', 'send'],
@@ -613,10 +645,17 @@ describe('Registry saves from an old form', () => {
     const others = [
       own([]),
       own([['a', 'read']]),
-      endpointRevision({ slug: 'x', name: 'n', own: new Map() }),
-      endpointRevision({ slug: 's', name: 'x', own: new Map() }),
+      endpointRevision({ slug: 'x', name: 'n', own: new Map(), ownFilters: new Map() }),
+      endpointRevision({ slug: 's', name: 'x', own: new Map(), ownFilters: new Map() }),
+      // Not the same as the level 'read' of the same account.
+      endpointRevision({
+        slug: 's',
+        name: 'n',
+        own: new Map(),
+        ownFilters: new Map([['a', { json: 'read', rule: null }]]),
+      }),
     ];
-    expect(new Set([ab, ...others]).size).toBe(5);
+    expect(new Set([ab, ...others]).size).toBe(6);
   });
 });
 
@@ -756,7 +795,7 @@ describe('Registry accounts', () => {
 
   it('keeps the custom folder names of an account on save', () => {
     const mailboxes = { sent: 'Sent mail' };
-    const old = accountRow('k', { ...input('shop'), mailboxes });
+    const old = accountRow('k', { ...input('shop'), filter: null, mailboxes });
     store.insertAccount({ ...old, sealedSecret: box.sealSecret(PASSWORD, old) });
     saved(registry.saveAccount('k', input('shop', { limit: 'send' }), undefined, null, undefined));
     saved(registry.saveAccount('k', input('shop'), typed(NEW_PASSWORD), null, undefined));
@@ -834,7 +873,12 @@ describe('Registry endpoints', () => {
   });
 
   it('refuses a malformed slug and name', () => {
-    const wrong = { slug: 'Front/Desk', name: 'a\nb', access: new Map<string, AccessLevel>() };
+    const wrong = {
+      slug: 'Front/Desk',
+      name: 'a\nb',
+      access: new Map<string, AccessLevel>(),
+      filters: new Map(),
+    };
     expect(registry.saveEndpoint(null, wrong, undefined)).toEqual({
       ok: false,
       errors: { slug: 'invalid', name: 'invalid' },
@@ -930,5 +974,239 @@ describe('Registry endpoints', () => {
     const key = addEndpoint('office');
     expect(isRevoked('g')).toBe(true);
     expect(registry.liveGrants(key)).toEqual([]);
+  });
+});
+
+describe('Registry filters', () => {
+  const NONE: AccountFilter = { kind: 'none' };
+  const BROKEN: AccountFilter = { kind: 'broken' };
+  const rules = (...senders: string[]): AccountFilter => ({
+    kind: 'rules',
+    rules: senders.map(ruleFrom),
+  });
+  const A = ruleFrom('a');
+  const B = ruleFrom('b');
+
+  const filterAt = (path: string, key: string): AccountFilter | undefined =>
+    registry.current().byPath.get(path)?.filters.get(key);
+  const saveFilter = (key: string, filter: FilterInput): Result<string> =>
+    registry.saveAccount(key, input('shop', { filter }), undefined, null, undefined);
+  /** The stored text as bytes, so that not even its encoding can change unseen. */
+  const textOf = (): object => ({
+    account: db.prepare('SELECT hex(filter) AS text FROM accounts').all(),
+    endpoint: db.prepare('SELECT hex(rule) AS text FROM endpoint_filters').all(),
+  });
+
+  it('saves, keeps, changes and removes the filter of an account without its password', () => {
+    const key = add('shop');
+    addEndpoint('office', { [key]: 'read' });
+    const steps: [FilterInput, string[], AccountFilter][] = [
+      ['keep', [], NONE],
+      [A, ['filter'], rules('a')],
+      ['keep', [], rules('a')],
+      [A, [], rules('a')],
+      [B, ['filter'], rules('b')],
+      [null, ['filter'], NONE],
+      [null, [], NONE],
+    ];
+    for (const [filter, changed, now] of steps) {
+      expect(saveFilter(key, filter)).toEqual({ ok: true, value: key, changed });
+      expect(filterAt('/mcp', key)).toEqual(now);
+      expect(filterAt('/mcp/office', key)).toEqual(now);
+    }
+    expect(row(key)?.filter).toBeNull();
+    expect(registry.secretFor(mailAccount(key))).toEqual(typed(PASSWORD));
+  });
+
+  it('saves, keeps, changes and removes the filter of an endpoint', () => {
+    const key = add('shop');
+    const office = addEndpoint('office', { [key]: 'read' });
+    const steps: [Record<string, FilterInput>, string[], AccountFilter][] = [
+      [{}, [], NONE],
+      [{ [key]: A }, ['filter'], rules('a')],
+      [{}, [], rules('a')],
+      [{ [key]: 'keep' }, [], rules('a')],
+      [{ [key]: B }, ['filter'], rules('b')],
+      [{ [key]: null }, ['filter'], NONE],
+      [{ [key]: null }, [], NONE],
+    ];
+    for (const [filters, changed, now] of steps) {
+      const next = endpoint('office', { [key]: 'read' }, filters);
+      expect(registry.saveEndpoint(office, next, undefined)).toEqual({
+        ok: true,
+        value: office,
+        changed,
+      });
+      expect(filterAt('/mcp/office', key)).toEqual(now);
+      expect(filterAt('/mcp', key)).toEqual(NONE);
+    }
+  });
+
+  it('a new account and a new endpoint can bring their filters', () => {
+    const key = add('shop', { filter: A });
+    const next = endpoint('office', { [key]: 'read' }, { [key]: B, gone: B });
+    expect(registry.saveEndpoint(null, next, undefined)).toMatchObject({
+      changed: ['slug', 'name', 'access', 'filter'],
+    });
+    expect(filterAt('/mcp', key)).toEqual(rules('a'));
+    expect(filterAt('/mcp/office', key)).toEqual(rules('a', 'b'));
+  });
+
+  it('stores a rule without a condition as no filter', () => {
+    const key = add('shop', { filter: EMPTY_RULE });
+    const office = addEndpoint('office');
+    expect(row(key)?.filter).toBeNull();
+    saveFilter(key, A);
+    registry.saveEndpoint(office, endpoint('office', {}, { [key]: A }), undefined);
+    expect(saveFilter(key, EMPTY_RULE)).toMatchObject({ changed: ['filter'] });
+    registry.saveEndpoint(office, endpoint('office', {}, { [key]: EMPTY_RULE }), undefined);
+    expect(textOf()).toEqual({ account: [{ text: '' }], endpoint: [] });
+    expect(row(key)?.filter).toBeNull();
+  });
+
+  it('refuses a rule it could not read back', () => {
+    const key = add('shop', { filter: A });
+    const office = addEndpoint('office', {});
+    const rows = stored();
+    const tooMany: FilterRule = {
+      ...A,
+      hide: {
+        op: 'or',
+        items: Array.from({ length: MAX_CONDITIONS + 1 }, () => ({ field: 'attach', rel: 'yes' })),
+      },
+    };
+    const refused = { ok: false, errors: { filter: 'invalid' } };
+    const next = input('shop', { filter: tooMany });
+    expect(registry.checkAccount(key, next, undefined, undefined)).toEqual(refused.errors);
+    expect(saveFilter(key, tooMany)).toEqual(refused);
+    expect(
+      registry.saveEndpoint(office, endpoint('office', {}, { [key]: tooMany }), undefined),
+    ).toEqual(refused);
+    expect(stored()).toEqual(rows);
+  });
+
+  it('the filter of an endpoint survives the level None and lives again with a level', () => {
+    const key = add('shop', { limit: 'send' });
+    const office = addEndpoint('office', { [key]: 'draft' });
+    const save = (access: Record<string, AccessLevel>, filters = {}): string =>
+      saved(registry.saveEndpoint(office, endpoint('office', access, filters), undefined));
+    save({ [key]: 'draft' }, { [key]: A });
+    const text = textOf();
+
+    // Once by the form and once by the buttons of the overview, which also undo it.
+    for (const [away, back] of [
+      [() => save({}), () => save({ [key]: 'draft' })],
+      [() => registry.setAccess(office, key, null), () => registry.setAccess(office, key, 'draft')],
+    ] as const) {
+      away();
+      expect(levelsAt('/mcp/office')).toEqual({});
+      expect(registry.current().allFilters.get(key)).toEqual(rules('a'));
+      back();
+      expect(levelsAt('/mcp/office')).toEqual({ shop: 'draft' });
+      expect(filterAt('/mcp/office', key)).toEqual(rules('a'));
+    }
+    registry.setLimit(key, 'read');
+    registry.setLimit(key, 'send');
+    expect(textOf()).toEqual(text);
+  });
+
+  it('can be set where the account has no level', () => {
+    const key = add('shop');
+    const office = addEndpoint('office');
+    saved(registry.saveEndpoint(office, endpoint('office', {}, { [key]: A }), undefined));
+    expect(registry.current().byPath.get('/mcp/office')?.accounts).toEqual([]);
+    registry.setAccess(office, key, 'read');
+    expect(filterAt('/mcp/office', key)).toEqual(rules('a'));
+  });
+
+  it('an account takes its filters with it, an endpoint its filters and its drafts', () => {
+    const shop = add('shop', { filter: A });
+    const other = add('other');
+    const office = addEndpoint('office', { [shop]: 'read' });
+    const home = addEndpoint('home');
+    saved(
+      registry.saveEndpoint(office, endpoint('office', {}, { [shop]: A, [other]: B }), undefined),
+    );
+    const drafts = new OwnDrafts(db, () => NOW);
+    drafts.setOwner(other, 'd1', office);
+    drafts.setOwner(other, 'd2', home);
+    drafts.setOwner(other, 'd3', BUILT_IN_ENDPOINT_KEY);
+
+    registry.deleteAccount(shop);
+    expect([...registry.current().allFilters.keys()]).toEqual([other]);
+    expect(registry.current().byPath.get('/mcp/office')?.ownFilters).toEqual(
+      new Map([[other, storedRule(B)]]),
+    );
+    registry.deleteEndpoint(office);
+    expect(textOf()).toMatchObject({ endpoint: [] });
+    expect(registry.current().allFilters.get(other)).toEqual(NONE);
+    const owners = ['d1', 'd2', 'd3'].map((draft) => drafts.ownerOf(other, draft));
+    expect(owners).toEqual([null, home, BUILT_IN_ENDPOINT_KEY]);
+  });
+
+  it('a filter changed meanwhile makes the form stale', () => {
+    const stale = { ok: false, errors: { key: 'stale' } };
+    const key = add('shop');
+    const office = addEndpoint('office');
+    const forms = (): [string, string] => {
+      const { accounts, byPath } = registry.current();
+      const [shown, at] = [accounts[0], byPath.get('/mcp/office')];
+      if (shown === undefined || at === undefined) throw new Error('nothing is shown');
+      return [accountRevision(shown), endpointRevision(at)];
+    };
+    for (const filter of [A, B, null]) {
+      const [account, access] = forms();
+      saveFilter(key, filter);
+      saved(registry.saveEndpoint(office, endpoint('office', {}, { [key]: filter }), undefined));
+      const rows = stored();
+      expect(registry.saveAccount(key, input('shop'), undefined, null, account)).toEqual(stale);
+      expect(registry.saveEndpoint(office, endpoint('office'), access)).toEqual(stale);
+      expect(stored()).toEqual(rows);
+    }
+  });
+
+  // The last one is no valid UTF-8, so reading and writing it back would change it.
+  it.each([
+    ['an unknown field', Buffer.from(BROKEN_JSON)],
+    ['no JSON', Buffer.from('{')],
+    ['no text', Buffer.from('')],
+    ['a damaged byte', Buffer.from([0x7b, 0xff, 0x7d])],
+  ])('an unreadable filter (%s) is broken and stays as it is', (_, bytes) => {
+    const key = add('shop', { limit: 'send', filter: A });
+    const office = addEndpoint('office', { [key]: 'draft' });
+    saved(
+      registry.saveEndpoint(
+        office,
+        endpoint('office', { [key]: 'draft' }, { [key]: B }),
+        undefined,
+      ),
+    );
+    db.prepare('UPDATE endpoint_filters SET rule = CAST(? AS TEXT)').run(bytes);
+    registry = openRegistry();
+    expect(filterAt('/mcp/office', key)).toEqual(BROKEN);
+    expect(filterAt('/mcp', key)).toEqual(rules('a'));
+    expect(registry.current().allFilters.get(key)).toEqual(BROKEN);
+
+    db.prepare('UPDATE accounts SET filter = CAST(? AS TEXT)').run(bytes);
+    registry = openRegistry();
+    const text = textOf();
+    for (const path of ['/mcp', '/mcp/office']) expect(filterAt(path, key)).toEqual(BROKEN);
+    expect(
+      registry.saveAccount(key, input('shop', { name: 'New' }), typed(PASSWORD), null, undefined),
+    ).toMatchObject({ changed: ['name', 'limit', 'password'] });
+    registry.setLimit(key, 'draft');
+    registry.setTest(key, mailAccount(key).connectionKey, TEST_BAD);
+    registry.markSignInNeeded(mailAccount(key));
+    registry.setAccess(office, key, null);
+    registry.setAccess(office, key, 'read');
+    saved(registry.saveEndpoint(office, endpoint('desk', { [key]: 'draft' }), undefined));
+    expect(row(key)).toMatchObject({ name: 'New', limit: 'draft', signInNeeded: true });
+    expect(registry.current().byPath.get('/mcp/desk')?.filters.get(key)).toEqual(BROKEN);
+    expect(textOf()).toEqual(text);
+
+    saveFilter(key, null);
+    expect(filterAt('/mcp', key)).toEqual(NONE);
+    saved(registry.saveEndpoint(office, endpoint('desk', {}, { [key]: A }), undefined));
+    expect(registry.current().allFilters.get(key)).toEqual(rules('a'));
   });
 });

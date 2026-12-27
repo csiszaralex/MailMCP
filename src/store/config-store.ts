@@ -2,12 +2,20 @@ import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite';
 import { parseJsonText } from '../boundary.js';
 import { ACCESS_LEVELS, mailboxOverridesSchema } from '../config/schema.js';
 import type { AccessLevel, Account, MailboxOverrides } from '../config/types.js';
+import { parseRule, type FilterRule } from '../filter/rule.js';
 import { blob, changedOne, int, oneOf, text, textOrNull, type Row } from './rows.js';
 
 /** The last connection test of an account; `at` is in milliseconds. */
 export interface TestRecord {
   result: 'ok' | 'rejected' | 'unreachable';
   at: number;
+}
+
+/** A mail filter as it is stored. */
+export interface StoredFilter {
+  json: string;
+  /** null: the text cannot be read, which is never "no filter" (D110). */
+  rule: FilterRule | null;
 }
 
 export interface AccountRow extends Omit<Account, 'connectionKey' | 'level'> {
@@ -17,6 +25,8 @@ export interface AccountRow extends Omit<Account, 'connectionKey' | 'level'> {
   sealedSecret: Uint8Array;
   /** Google refused the refresh token, so the owner has to sign in again (D83). */
   signInNeeded: boolean;
+  /** Counts on every endpoint (D91); null if there is none. */
+  filter: StoredFilter | null;
   test: TestRecord | null;
 }
 
@@ -27,6 +37,8 @@ export interface EndpointRow {
   name: string;
   /** The endpoint's own level by account key. An account that is not in it has no access (D60). */
   access: ReadonlyMap<string, AccessLevel>;
+  /** The endpoint's own filters by account key, also of accounts it has no level for (D95). */
+  filters: ReadonlyMap<string, StoredFilter>;
 }
 
 /** `key_check` is SecretBox.sealCheck (D55), `import_done` marks the finished import (D57). */
@@ -53,7 +65,10 @@ function testRecord(row: Row): TestRecord | null {
   };
 }
 
+const toFilter = (json: string): StoredFilter => ({ json, rule: parseRule(json) });
+
 function toAccount(row: Row): AccountRow {
+  const filter = textOrNull(row, 'filter');
   return {
     key: text(row, 'key'),
     id: text(row, 'id'),
@@ -72,12 +87,13 @@ function toAccount(row: Row): AccountRow {
     mailboxes: mailboxes(row),
     limit: oneOf(row, 'limit_level', ACCESS_LEVELS),
     askBeforeSend: int(row, 'ask_before_send') === 1,
+    filter: filter === null ? null : toFilter(filter),
     test: testRecord(row),
   };
 }
 
-/** The named parameters of both account statements. */
-function accountValues(row: AccountRow): Record<string, SQLInputValue> {
+/** The named parameters of the update of an account, and most of those of the insert. */
+function accountValues(row: Omit<AccountRow, 'filter'>): Record<string, SQLInputValue> {
   return {
     key: row.key,
     id: row.id,
@@ -118,6 +134,7 @@ export class ConfigStore {
   private readonly accountsStmt: StatementSync;
   private readonly insertAccountStmt: StatementSync;
   private readonly updateAccountStmt: StatementSync;
+  private readonly setAccountFilterStmt: StatementSync;
   private readonly deleteAccountStmt: StatementSync;
   private readonly endpointsStmt: StatementSync;
   private readonly insertEndpointStmt: StatementSync;
@@ -127,6 +144,9 @@ export class ConfigStore {
   private readonly setAccessStmt: StatementSync;
   private readonly deleteAccessStmt: StatementSync;
   private readonly clearAccessStmt: StatementSync;
+  private readonly filtersStmt: StatementSync;
+  private readonly setEndpointFilterStmt: StatementSync;
+  private readonly deleteEndpointFilterStmt: StatementSync;
   private readonly setSettingStmt: StatementSync;
 
   constructor(db: DatabaseSync) {
@@ -137,11 +157,11 @@ export class ConfigStore {
       `INSERT INTO accounts (key, position, id, name, address, username, provider,
          imap_host, imap_port, smtp_host, smtp_port, password, description, signature,
          mailboxes, limit_level, ask_before_send, test_result, tested_at,
-         auth, sign_in_needed)
+         auth, sign_in_needed, filter)
        VALUES (:key, (SELECT COALESCE(MAX(position), 0) + 1 FROM accounts), :id, :name, :address,
          :username, :provider, :imap_host, :imap_port, :smtp_host, :smtp_port, :password,
          :description, :signature, :mailboxes, :limit_level, :ask_before_send, :test_result,
-         :tested_at, :auth, :sign_in_needed)`,
+         :tested_at, :auth, :sign_in_needed, :filter)`,
     );
     this.updateAccountStmt = db.prepare(
       `UPDATE accounts SET id = :id, name = :name, address = :address, username = :username,
@@ -153,6 +173,7 @@ export class ConfigStore {
          sign_in_needed = :sign_in_needed
        WHERE key = :key`,
     );
+    this.setAccountFilterStmt = db.prepare('UPDATE accounts SET filter = ? WHERE key = ?');
     this.deleteAccountStmt = db.prepare('DELETE FROM accounts WHERE key = ?');
     this.endpointsStmt = db.prepare('SELECT * FROM endpoints ORDER BY position');
     this.insertEndpointStmt = db.prepare(
@@ -172,6 +193,16 @@ export class ConfigStore {
       'DELETE FROM endpoint_access WHERE endpoint_key = ? AND account_key = ?',
     );
     this.clearAccessStmt = db.prepare('DELETE FROM endpoint_access WHERE endpoint_key = ?');
+    this.filtersStmt = db.prepare(
+      'SELECT account_key, rule FROM endpoint_filters WHERE endpoint_key = ?',
+    );
+    this.setEndpointFilterStmt = db.prepare(
+      `INSERT INTO endpoint_filters (endpoint_key, account_key, rule) VALUES (?, ?, ?)
+       ON CONFLICT (endpoint_key, account_key) DO UPDATE SET rule = excluded.rule`,
+    );
+    this.deleteEndpointFilterStmt = db.prepare(
+      'DELETE FROM endpoint_filters WHERE endpoint_key = ? AND account_key = ?',
+    );
     this.setSettingStmt = db.prepare(
       `INSERT INTO settings (name, value) VALUES (?, ?)
        ON CONFLICT (name) DO UPDATE SET value = excluded.value`,
@@ -185,23 +216,41 @@ export class ConfigStore {
   endpoints(): EndpointRow[] {
     return this.endpointsStmt.all().map((row) => {
       const key = text(row, 'key');
-      return { key, slug: text(row, 'slug'), name: text(row, 'name'), access: this.accessOf(key) };
+      return {
+        key,
+        slug: text(row, 'slug'),
+        name: text(row, 'name'),
+        access: this.accessOf(key),
+        filters: this.filtersOf(key),
+      };
     });
   }
 
   /** Puts the account last. */
   insertAccount(row: AccountRow): void {
-    this.insertAccountStmt.run(accountValues(row));
+    this.insertAccountStmt.run({ ...accountValues(row), filter: row.filter?.json ?? null });
   }
 
-  /** Replaces everything but the key and the position. Throws if the account is not there. */
-  updateAccount(row: AccountRow): void {
+  /**
+   * Replaces everything but the key, the position and the filter, which only setAccountFilter writes:
+   * no other save can then change a filter, or repair or lose one that cannot be read. Throws if the
+   * account is not there.
+   */
+  updateAccount(row: Omit<AccountRow, 'filter'>): void {
     if (!changedOne(this.updateAccountStmt.run(accountValues(row)))) {
       throw new Error('No stored account has this key.');
     }
   }
 
-  /** Also removes every endpoint's access to it. False if there is no such account. */
+  /** null removes the filter. */
+  setAccountFilter(key: string, json: string | null): void {
+    this.setAccountFilterStmt.run(json, key);
+  }
+
+  /**
+   * Also removes every endpoint's access to it, its filters and the owners of its drafts. False if
+   * there is no such account.
+   */
   deleteAccount(key: string): boolean {
     return changedOne(this.deleteAccountStmt.run(key));
   }
@@ -210,10 +259,16 @@ export class ConfigStore {
   insertEndpoint(row: EndpointRow): void {
     this.insertEndpointStmt.run(row.key, row.slug, row.name);
     this.writeAccess(row);
+    for (const [accountKey, { json }] of row.filters) {
+      this.setEndpointFilter(row.key, accountKey, json);
+    }
   }
 
-  /** Replaces everything but the key and the position. Throws if the endpoint is not there. */
-  updateEndpoint(row: EndpointRow): void {
+  /**
+   * Replaces everything but the key, the position and the filters, as updateAccount does. Throws if
+   * the endpoint is not there.
+   */
+  updateEndpoint(row: Omit<EndpointRow, 'filters'>): void {
     if (!changedOne(this.updateEndpointStmt.run(row.slug, row.name, row.key))) {
       throw new Error('No stored endpoint has this key.');
     }
@@ -226,10 +281,16 @@ export class ConfigStore {
     return changedOne(this.deleteEndpointStmt.run(key));
   }
 
-  /** The endpoint's own level for one account; null takes the access away. */
+  /** The endpoint's own level for one account; null takes the access away, its filter stays (D95). */
   setAccess(endpointKey: string, accountKey: string, level: AccessLevel | null): void {
     if (level === null) this.deleteAccessStmt.run(endpointKey, accountKey);
     else this.setAccessStmt.run(endpointKey, accountKey, level);
+  }
+
+  /** The endpoint's own filter for one account, with or without a level; null removes it. */
+  setEndpointFilter(endpointKey: string, accountKey: string, json: string | null): void {
+    if (json === null) this.deleteEndpointFilterStmt.run(endpointKey, accountKey);
+    else this.setEndpointFilterStmt.run(endpointKey, accountKey, json);
   }
 
   setting(name: SettingName): Uint8Array | undefined {
@@ -248,7 +309,15 @@ export class ConfigStore {
     );
   }
 
-  private writeAccess(row: EndpointRow): void {
+  private filtersOf(endpointKey: string): Map<string, StoredFilter> {
+    return new Map(
+      this.filtersStmt
+        .all(endpointKey)
+        .map((row) => [text(row, 'account_key'), toFilter(text(row, 'rule'))]),
+    );
+  }
+
+  private writeAccess(row: Omit<EndpointRow, 'filters'>): void {
     for (const [accountKey, level] of row.access) this.setAccess(row.key, accountKey, level);
   }
 }

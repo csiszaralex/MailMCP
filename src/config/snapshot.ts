@@ -1,11 +1,20 @@
 import { endpointPath, MCP_PATH, resourceUrl } from '../auth/resources.js';
-import type { AccountRow, EndpointRow } from '../store/config-store.js';
+import { isEmptyRule, type FilterRule } from '../filter/rule.js';
+import type { AccountRow, EndpointRow, StoredFilter } from '../store/config-store.js';
 import { connectionKeyOf } from '../store/secret-box.js';
 import { effectiveLevel } from './levels.js';
 import type { AccessLevel, Account } from './types.js';
 
 /** The key of /mcp, which is not stored. newKey in names.ts never gives this one. */
 export const BUILT_IN_ENDPOINT_KEY = 'mcp';
+
+/** What of one account may be seen: a mail has to pass every rule (D91). */
+export type AccountFilter =
+  | { kind: 'none' }
+  /** A stored filter cannot be read, so nothing may be seen (D110). */
+  | { kind: 'broken' }
+  /** The account's own first. At least one, and none without a condition. */
+  | { kind: 'rules'; rules: readonly FilterRule[] };
 
 export interface Endpoint {
   key: string;
@@ -23,6 +32,13 @@ export interface Endpoint {
   accounts: readonly Account[];
   /** The levels set on the endpoint itself, by account key, for the admin; empty for /mcp. */
   own: ReadonlyMap<string, AccessLevel>;
+  /**
+   * What counts here, by account key: the filters of the account and of the endpoint. It has every
+   * account of the snapshot, so a missing key must never be taken for "no filter".
+   */
+  filters: ReadonlyMap<string, AccountFilter>;
+  /** The filters stored on the endpoint itself, for the admin; empty for /mcp. */
+  ownFilters: ReadonlyMap<string, StoredFilter>;
 }
 
 /** What the server works from (D65). It is never changed: a save builds a new one. */
@@ -33,6 +49,11 @@ export interface Snapshot {
    * is looked up by the object itself (Registry.secretFor). Every snapshot has its own.
    */
   mailAccounts: ReadonlyMap<string, Account>;
+  /**
+   * By account key, the filters of the account and of every endpoint, whatever its level: a label
+   * that any of them names must not be changed by the AI (D109). Broken if any of them is.
+   */
+  allFilters: ReadonlyMap<string, AccountFilter>;
   /** The built-in /mcp first, then the stored ones in their order. */
   endpoints: readonly Endpoint[];
   /** The objects of `endpoints` by path. */
@@ -62,12 +83,30 @@ function toMailAccount(row: AccountRow): Account {
   };
 }
 
+function combine(filters: readonly (StoredFilter | null | undefined)[]): AccountFilter {
+  const rules: FilterRule[] = [];
+  for (const filter of filters) {
+    if (filter === null || filter === undefined) continue;
+    if (filter.rule === null) return { kind: 'broken' };
+    if (!isEmptyRule(filter.rule)) rules.push(filter.rule);
+  }
+  return rules.length === 0 ? { kind: 'none' } : { kind: 'rules', rules };
+}
+
 export function buildSnapshot(
   accounts: readonly AccountRow[],
   endpoints: readonly EndpointRow[],
   publicUrl: URL,
 ): Snapshot {
   const mailAccounts = new Map(accounts.map((row) => [row.key, toMailAccount(row)]));
+  /** For every account its own filter and those of `rows`. */
+  const filtersWith = (rows: readonly EndpointRow[]): Map<string, AccountFilter> =>
+    new Map(
+      accounts.map(({ key, filter }) => [
+        key,
+        combine([filter, ...rows.map(({ filters }) => filters.get(key))]),
+      ]),
+    );
 
   const builtIn: Endpoint = {
     key: BUILT_IN_ENDPOINT_KEY,
@@ -77,6 +116,8 @@ export function buildSnapshot(
     resource: resourceUrl(publicUrl, MCP_PATH),
     accounts: [...mailAccounts.values()].map((account) => ({ ...account })),
     own: new Map(),
+    filters: filtersWith([]),
+    ownFilters: new Map(),
   };
 
   const stored = endpoints.map((row): Endpoint => {
@@ -92,6 +133,8 @@ export function buildSnapshot(
         return level === null ? [] : [{ ...account, level }];
       }),
       own: new Map(row.access),
+      filters: filtersWith([row]),
+      ownFilters: new Map(row.filters),
     };
   });
 
@@ -99,6 +142,7 @@ export function buildSnapshot(
   return {
     accounts: [...accounts],
     mailAccounts,
+    allFilters: filtersWith(endpoints),
     endpoints: all,
     byPath: new Map(all.map((endpoint) => [endpoint.path, endpoint])),
     byResource: new Map(all.map((endpoint) => [endpoint.resource, endpoint])),

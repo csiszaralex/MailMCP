@@ -1,7 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ConfigStore } from '../../src/store/config-store.js';
-import { accountRow, endpointRow } from './config-row-fixture.js';
+import {
+  accountRow,
+  BROKEN_JSON,
+  endpointRow,
+  ruleFrom,
+  storedFilter,
+  storedRule,
+} from './config-row-fixture.js';
 import { openCurrent } from './store-fixture.js';
 
 let db: DatabaseSync;
@@ -37,12 +44,17 @@ describe('ConfigStore', () => {
       imap: { host: 'in.example.com', port: 1993 },
       smtp: { host: 'out.example.com', port: 1465 },
       mailboxes: { drafts: 'Vázlatok', all: 'Everything' },
+      filter: storedRule(ruleFrom('k1')),
       test: { result: 'rejected', at: 1234 },
     });
     const plain = accountRow('k2');
     store.insertAccount(full);
     store.insertAccount(plain);
-    const endpoint = endpointRow('office', { k1: 'draft', k2: 'send' });
+    const endpoint = endpointRow(
+      'office',
+      { k1: 'draft', k2: 'send' },
+      { k2: storedRule(ruleFrom('office')) },
+    );
     const empty = endpointRow('empty');
     store.insertEndpoint(endpoint);
     store.insertEndpoint(empty);
@@ -159,6 +171,55 @@ describe('ConfigStore', () => {
       expect(() => store.accounts()).toThrow(/^Store column mailboxes is not valid\.$/);
     },
   );
+
+  it('sets, replaces and removes a filter without touching anything else', () => {
+    store.insertAccount(accountRow('k1'));
+    store.insertAccount(accountRow('k2'));
+    // Without a level for k1: the two live apart.
+    store.insertEndpoint(endpointRow('a', { k2: 'read' }));
+    store.insertEndpoint(endpointRow('b'));
+    const [one, two] = [storedRule(ruleFrom('one')), storedRule(ruleFrom('two'))];
+    for (const filter of [one, two, null, null]) {
+      store.setAccountFilter('k1', filter?.json ?? null);
+      store.setEndpointFilter('key-a', 'k1', filter?.json ?? null);
+      expect(store.accounts()).toEqual([accountRow('k1', { filter }), accountRow('k2')]);
+      expect(store.endpoints()).toEqual([
+        endpointRow('a', { k2: 'read' }, filter === null ? {} : { k1: filter }),
+        endpointRow('b'),
+      ]);
+    }
+  });
+
+  it.each([BROKEN_JSON, '{', '', 'null'])(
+    'keeps an unreadable filter as it is, whatever else is saved: %s',
+    (json) => {
+      const filter = storedFilter(json);
+      expect(filter.rule).toBeNull();
+      store.insertAccount(accountRow('k1'));
+      store.insertEndpoint(endpointRow('a', { k1: 'read' }));
+      store.setAccountFilter('k1', json);
+      store.setEndpointFilter('key-a', 'k1', json);
+      store.updateAccount(accountRow('k1', { name: 'New' }));
+      store.setAccess('key-a', 'k1', null);
+      store.updateEndpoint({ ...endpointRow('a'), name: 'New' });
+      expect(store.accounts()).toEqual([accountRow('k1', { name: 'New', filter })]);
+      expect(store.endpoints()).toEqual([{ ...endpointRow('a', {}, { k1: filter }), name: 'New' }]);
+    },
+  );
+
+  it('a filter goes away with its account and with its endpoint', () => {
+    const filter = storedRule(ruleFrom('x'));
+    store.insertAccount(accountRow('k1'));
+    store.insertAccount(accountRow('k2'));
+    store.insertEndpoint(endpointRow('a', {}, { k1: filter, k2: filter }));
+    store.insertEndpoint(endpointRow('b', {}, { k1: filter }));
+    const rows = (): object[] =>
+      db.prepare('SELECT endpoint_key, account_key FROM endpoint_filters').all();
+    store.deleteAccount('k1');
+    expect(rows()).toEqual([{ endpoint_key: 'key-a', account_key: 'k2' }]);
+    store.deleteEndpoint('key-a');
+    expect(rows()).toEqual([]);
+  });
 
   it('keeps settings by name and replaces them', () => {
     expect(store.setting('key_check')).toBeUndefined();

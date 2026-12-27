@@ -6,7 +6,7 @@ import { overviewPage } from '../../src/admin/pages/overview.js';
 import type { PageContext } from '../../src/admin/pages/layout.js';
 import { texts } from '../../src/admin/texts/index.js';
 import { buildSnapshot } from '../../src/config/snapshot.js';
-import type { AccountRow, EndpointRow } from '../../src/store/config-store.js';
+import { ConfigStore, type AccountRow, type EndpointRow } from '../../src/store/config-store.js';
 import type { GrantRow } from '../../src/store/grant-store.js';
 import { cookieOf, createAdminTest, type AdminTest } from './admin-fixture.js';
 import {
@@ -16,7 +16,7 @@ import {
   PUBLIC_URL,
   type TestApp,
 } from './auth-fixture.js';
-import { accountRow, endpointRow } from './config-row-fixture.js';
+import { accountRow, BROKEN_JSON, endpointRow } from './config-row-fixture.js';
 
 const CONNECTOR_ID = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 const open: TestApp[] = [];
@@ -232,10 +232,14 @@ describe('admin overview', () => {
     const refused = async (): Promise<boolean> =>
       toast(await overview(test, cookie)).includes(texts.hu.tUndoRefused);
 
+    new ConfigStore(test.main.db).setEndpointFilter('key-a', 'a', BROKEN_JSON);
     await setCell(test, cookie, '/endpoints/key-a/access/a', 'none');
     const first = undoToken(await overview(test, cookie));
     expect((await undo(first)).status).toBe(303);
     expect(own(test, 'key-a', 'a')).toBe('read');
+    // The filter outlives both changes (D95).
+    const filters = test.main.registry.current().byPath.get('/mcp/a')?.ownFilters;
+    expect(filters?.get('a')?.json).toBe(BROKEN_JSON);
     const restored = await overview(test, cookie);
     expect(toast(restored)).toContain(texts.hu.tAccess('a', 'a', 'Olvasás'));
     expect(undoToken(restored)).toBe('');

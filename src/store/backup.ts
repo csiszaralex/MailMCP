@@ -10,8 +10,11 @@ export const BACKUP_DELAY_MS = 30_000;
 const RETRY_DELAY_MS = 60_000;
 const DAY_MS = 86_400_000;
 
-/** Referenced tables first: the connection enforces foreign keys. */
-const TABLES = ['accounts', 'endpoints', 'endpoint_access', 'settings'];
+/**
+ * Referenced tables first: the connection enforces foreign keys. Without own_drafts: its rows
+ * could be out of date after a restore, and without them the filter decides, which only hides more.
+ */
+const TABLES = ['accounts', 'endpoints', 'endpoint_access', 'endpoint_filters', 'settings'];
 
 /** Waits until the content of a file, or the names in a directory, are on the disk. */
 function sync(path: string, flags: string): void {
@@ -51,8 +54,8 @@ function copyTables(live: string, file: string): void {
 }
 
 /**
- * Replaces the backup at `path` with the current accounts, endpoints and settings of `db`, which
- * must be a file. The backup gets its name only when it is complete and on the disk; if this
+ * Replaces the backup at `path` with the current accounts, endpoints, filters and settings of `db`,
+ * which must be a file. The backup gets its name only when it is complete and on the disk; if this
  * throws before that, the previous one is still there.
  */
 export function writeBackup(db: DatabaseSync, path: string): void {

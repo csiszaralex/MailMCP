@@ -29,6 +29,7 @@ import { backupPath, storePath } from '../../src/store/store.js';
 import {
   openVersion1,
   openVersion2,
+  openVersion3,
   schemaOf,
   SEALED_IN_VERSION_2,
   seedVersion2,
@@ -64,6 +65,8 @@ const TABLES = [
   'endpoints',
   'endpoint_access',
   'settings',
+  'endpoint_filters',
+  'own_drafts',
 ];
 
 const box = new SecretBox(Buffer.alloc(32, 1));
@@ -186,6 +189,7 @@ describe('importRows', () => {
           imap: { host: 'imap.gmail.com', port: 993 },
           smtp: { host: 'smtp.gmail.com', port: 465 },
           mailboxes: {},
+          filter: null,
           test: null,
         },
         'work-secret',
@@ -207,6 +211,7 @@ describe('importRows', () => {
           imap: { host: 'imap.example.org', port: 993 },
           smtp: { host: 'smtp.example.org', port: 465 },
           mailboxes: { drafts: 'Vázlatok' },
+          filter: null,
           test: null,
         },
         'shop-secret',
@@ -216,6 +221,7 @@ describe('importRows', () => {
       { slug: 'work', name: 'work', access: new Map([['work', 'send']]) },
       { slug: 'my-shop', name: 'my-shop', access: new Map([['my-shop', 'draft']]) },
     ]);
+    expect(endpoints.map((e) => e.filters.size)).toEqual([0, 0]);
     const keys = endpoints.map((e) => e.key);
     expect(new Set(keys).size).toBe(2);
     for (const key of keys) expect(key).toMatch(/^[0-9a-f]{16}$/);
@@ -383,7 +389,7 @@ describe('openDatabase', () => {
       'Another process changed the database. Start again.',
     );
     expect(contentOf(copyPath)).toEqual(version1);
-    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 3 } });
+    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 4 } });
   });
 
   it('stops when another process finished the import meanwhile', async () => {
@@ -412,7 +418,7 @@ describe('openDatabase', () => {
       'Error: Another process is writing the database. Stop it, or wait for it, then start again.',
     ]);
     expect(done[0]?.value.store.accounts().map((a) => a.key)).toEqual(['work', 'my-shop']);
-    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 3 } });
+    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 4 } });
     expect(contentOf(copyPath)).toEqual(before);
     expect(temporaryFiles()).toEqual([]);
   });
@@ -506,11 +512,18 @@ describe('openDatabase', () => {
         mailboxes: { sent: 'Sent mail' },
         limit: 'send',
         askBeforeSend: false,
+        filter: null,
         test: { result: 'ok', at: 5 },
       });
       expect(oldBox.openSecret(account.sealedSecret, account)).toBe(password);
       expect(store.endpoints()).toEqual([
-        { key: 'endpoint-1', slug: 'home', name: 'Home', access: new Map([['work', 'draft']]) },
+        {
+          key: 'endpoint-1',
+          slug: 'home',
+          name: 'Home',
+          access: new Map([['work', 'draft']]),
+          filters: new Map(),
+        },
       ]);
       expect(db.prepare('SELECT id, revoked_at FROM grants').all()).toEqual([
         { id: 'grant-a', revoked_at: null },
@@ -616,9 +629,59 @@ describe('openDatabase', () => {
     it('two starts at once raise it once', { timeout: 20_000 }, async () => {
       const results = await Promise.allSettled([start({ box: oldBox }), start({ box: oldBox })]);
       expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
-      expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 3 } });
+      expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 4 } });
       expect(contentOf(copyPath)).toEqual(version2);
       expect(temporaryFiles()).toEqual([]);
+    });
+  });
+
+  describe('a version 3 database', () => {
+    const oldBox = new SecretBox(SEALED_IN_VERSION_2.dataKey);
+    const copy = (): string => join(dir, 'mailmcp-v3.sqlite');
+    let version3: object;
+
+    beforeEach(() => {
+      const db = openVersion3(storePath(dir), seedVersion2);
+      addGrant(db, 'grant-a', 'https://mail.example.com/mcp/home');
+      db.exec(`INSERT INTO tokens VALUES ('hash-a', 'grant-a', 'refresh', 900, NULL)`);
+      db.close();
+      version3 = contentOf(storePath(dir));
+    });
+
+    it('keeps its accounts, endpoints, access and sign-ins and is set aside', async () => {
+      const { db, store } = await start({ box: oldBox });
+      const [account] = store.accounts();
+      expect(account).toMatchObject({ key: 'work', auth: 'password', filter: null });
+      expect(account && oldBox.openSecret(account.sealedSecret, account)).toBe(
+        SEALED_IN_VERSION_2.password,
+      );
+      expect(store.endpoints()).toMatchObject([
+        { slug: 'home', access: new Map([['work', 'draft']]), filters: new Map() },
+      ]);
+      expect(db.prepare('SELECT hash, grant_id FROM tokens').all()).toEqual([
+        { hash: 'hash-a', grant_id: 'grant-a' },
+      ]);
+      expect(contentOf(copy())).toEqual(version3);
+    });
+
+    it('is version 3 again when raising it stops half-way, and the next start raises it', async () => {
+      // The last new table is in the way, so the column and the other table were already added.
+      const db = openFile(storePath(dir));
+      db.exec('CREATE TABLE own_drafts (x)');
+      db.close();
+      const before = contentOf(storePath(dir));
+      expect(before).toMatchObject({ version: { user_version: 3 } });
+      expect(await failure(start({ box: oldBox }))).toContain('own_drafts already exists');
+      expect(contentOf(storePath(dir))).toEqual(before);
+      expect(contentOf(copy())).toEqual(before);
+      expect(temporaryFiles()).toEqual([]);
+
+      const again = openFile(storePath(dir));
+      again.exec('DROP TABLE own_drafts');
+      again.close();
+      const { store } = await start({ box: oldBox });
+      expect(store.accounts()).toHaveLength(1);
+      expect(contentOf(copy())).toEqual(version3);
     });
   });
 
@@ -626,9 +689,9 @@ describe('openDatabase', () => {
     seedVersion1();
     const before = contentOf(storePath(dir));
     await startOnce();
-    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 3 } });
+    expect(contentOf(storePath(dir))).toMatchObject({ version: { user_version: 4 } });
     expect(contentOf(copyPath)).toEqual(before);
-    expect(existsSync(join(dir, copyName(2)))).toBe(false);
+    for (const version of [2, 3]) expect(existsSync(join(dir, copyName(version)))).toBe(false);
   });
 
   it('does not import twice, not even after every account was deleted', async () => {
@@ -674,10 +737,10 @@ describe('openDatabase', () => {
     writeFileSync(accountsFile, YAML);
     await startOnce();
     const db = openFile(storePath(dir));
-    db.exec('PRAGMA user_version = 4');
+    db.exec('PRAGMA user_version = 5');
     db.close();
     const before = contentOf(storePath(dir));
-    await expect(start()).rejects.toThrow('written by a newer version (schema 4, supported 3)');
+    await expect(start()).rejects.toThrow('written by a newer version (schema 5, supported 4)');
     expect(contentOf(storePath(dir))).toEqual(before);
     expect(existsSync(copyPath)).toBe(false);
   });

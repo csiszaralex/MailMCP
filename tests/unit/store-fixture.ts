@@ -80,6 +80,15 @@ CREATE TABLE settings (
 PRAGMA user_version = 2;
 `;
 
+/** What the Google sign-in added, frozen for the same reason. */
+const VERSION_2_TO_3 = `
+ALTER TABLE accounts ADD COLUMN auth TEXT NOT NULL DEFAULT 'password'
+  CHECK (auth IN ('password', 'google'));
+ALTER TABLE accounts ADD COLUMN sign_in_needed INTEGER NOT NULL DEFAULT 0
+  CHECK (sign_in_needed IN (0, 1));
+PRAGMA user_version = 3;
+`;
+
 /** A database as the phase 4 server created it. */
 export function openVersion1(path = ':memory:'): DatabaseSync {
   const db = new DatabaseSync(path);
@@ -92,6 +101,17 @@ export function openVersion1(path = ':memory:'): DatabaseSync {
 export function openVersion2(path = ':memory:'): DatabaseSync {
   const db = openVersion1(path);
   db.exec(VERSION_1_TO_2);
+  return db;
+}
+
+/** A database as the server before the mail filter created it; `seed` runs while it is version 2. */
+export function openVersion3(
+  path = ':memory:',
+  seed: (db: DatabaseSync) => void = () => undefined,
+): DatabaseSync {
+  const db = openVersion2(path);
+  seed(db);
+  db.exec(VERSION_2_TO_3);
   return db;
 }
 

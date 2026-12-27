@@ -47,7 +47,9 @@ export function readEndpoint(
     }
     if (level !== null) access.set(key, level);
   }
-  return { input: { name: form.name ?? '', slug: form.slug ?? '', access }, badLevel };
+  // Not on the form yet, so every stored filter stays.
+  const filters = new Map<string, never>();
+  return { input: { name: form.name ?? '', slug: form.slug ?? '', access, filters }, badLevel };
 }
 
 export interface EndpointView {

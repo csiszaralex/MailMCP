@@ -9,7 +9,14 @@ import { inTransaction, openFile } from '../../src/store/schema.js';
 import { SecretBox } from '../../src/store/secret-box.js';
 import { openDatabase } from '../../src/store/startup.js';
 import { backupPath, storePath } from '../../src/store/store.js';
-import { accountRow, endpointRow } from './config-row-fixture.js';
+import {
+  accountRow,
+  BROKEN_JSON,
+  endpointRow,
+  ruleFrom,
+  storedFilter,
+  storedRule,
+} from './config-row-fixture.js';
 import {
   openCurrent,
   openVersion2,
@@ -20,7 +27,17 @@ import {
 
 const box = new SecretBox(Buffer.alloc(32, 1));
 const work = accountRow('work');
-const WORK = { ...work, sealedSecret: box.sealSecret('work-secret', work) };
+const WORK = {
+  ...work,
+  sealedSecret: box.sealSecret('work-secret', work),
+  filter: storedRule(ruleFrom('work')),
+};
+const HOME = endpointRow(
+  'home',
+  { work: 'send', shop: 'read' },
+  // The second is for an account the endpoint has no level for.
+  { work: storedRule(ruleFrom('home')), google: storedFilter(BROKEN_JSON) },
+);
 const GOOGLE = accountRow('google', {
   provider: 'gmail',
   auth: 'google',
@@ -50,7 +67,7 @@ describe('writeBackup', () => {
       store.insertAccount(WORK);
       store.insertAccount(accountRow('shop'));
       store.insertAccount(GOOGLE);
-      store.insertEndpoint(endpointRow('home', { work: 'send', shop: 'read' }));
+      store.insertEndpoint(HOME);
     });
   });
 
@@ -61,7 +78,7 @@ describe('writeBackup', () => {
   });
 
   const rowsOf = (source: DatabaseSync): object[] =>
-    ['accounts', 'endpoints', 'endpoint_access', 'settings'].map((table) =>
+    ['accounts', 'endpoints', 'endpoint_access', 'endpoint_filters', 'settings'].map((table) =>
       source.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(),
     );
   const filesInBackup = (): string[] => readdirSync(dirname(path));
@@ -70,7 +87,7 @@ describe('writeBackup', () => {
     expect(path).toBe(join(dir, 'backup', 'mailmcp.sqlite'));
   });
 
-  it('holds accounts, endpoints, access, the import marker and the key check', () => {
+  it('holds accounts, endpoints, access, filters, the import marker and the key check', () => {
     writeBackup(db, path);
     // Only the one file, copied away from its directory: it has to be complete on its own.
     expect(filesInBackup()).toEqual(['mailmcp.sqlite']);
@@ -82,12 +99,14 @@ describe('writeBackup', () => {
     expect(copy.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'delete' });
     const store = new ConfigStore(copy);
     expect(store.accounts().map((a) => a.key)).toEqual(['work', 'shop', 'google']);
+    expect(store.accounts()[0]?.filter).toEqual(WORK.filter);
     expect(store.accounts()[2]).toEqual(GOOGLE);
+    expect(store.endpoints()).toEqual([HOME]);
     expect(store.setting('import_done')).toBeDefined();
     expect(box.opensCheck(store.setting('key_check') ?? new Uint8Array())).toBe(true);
   });
 
-  it('holds no grant, token, login failure or TOTP step, not even as raw bytes', () => {
+  it('holds no grant, token, login failure, TOTP step or draft owner, not even as raw bytes', () => {
     // Six bytes that SQLite stores as they are, so a time can be searched for as well.
     const totpAt = 0x112233445566;
     for (const state of ['kept', 'deleted']) {
@@ -95,6 +114,7 @@ describe('writeBackup', () => {
         INSERT INTO grants VALUES ('grant-${state}', 'client-${state}', 'res', 'scope', 1, 2, NULL);
         INSERT INTO tokens VALUES ('hash-${state}', 'grant-${state}', 'refresh', 900, NULL);
         INSERT INTO login_failures (ip, at) VALUES ('ip-${state}', 1);
+        INSERT INTO own_drafts VALUES ('shop', 'draft-${state}', 'mcp', 1);
       `);
     }
     db.exec(`INSERT INTO totp_steps VALUES (7, ${String(totpAt)})`);
@@ -102,10 +122,17 @@ describe('writeBackup', () => {
     db.exec(`
       DELETE FROM grants WHERE id = 'grant-deleted';
       DELETE FROM login_failures WHERE ip = 'ip-deleted';
+      DELETE FROM own_drafts WHERE draft = 'draft-deleted';
       DELETE FROM accounts WHERE key = 'removed-account';
     `);
     const secrets = [
-      ...['kept', 'deleted'].flatMap((s) => [`grant-${s}`, `client-${s}`, `hash-${s}`, `ip-${s}`]),
+      ...['kept', 'deleted'].flatMap((s) => [
+        `grant-${s}`,
+        `client-${s}`,
+        `hash-${s}`,
+        `ip-${s}`,
+        `draft-${s}`,
+      ]),
       'removed-account',
       Buffer.from('112233445566', 'hex'),
     ];
@@ -118,7 +145,7 @@ describe('writeBackup', () => {
     expect(bytes.includes('work@example.org')).toBe(true);
     expect(secrets.filter((secret) => bytes.includes(secret))).toEqual([]);
     const copy = track(openFile(path));
-    for (const table of ['grants', 'tokens', 'login_failures', 'totp_steps']) {
+    for (const table of ['grants', 'tokens', 'login_failures', 'totp_steps', 'own_drafts']) {
       expect(copy.prepare(`SELECT * FROM ${table}`).all()).toEqual([]);
     }
   });

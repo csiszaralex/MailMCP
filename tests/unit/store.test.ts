@@ -2,7 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GrantStore } from '../../src/store/grant-store.js';
 import { Store, type GrantRow } from '../../src/store/store.js';
-import { openCurrent, openTestStore, openVersion1, openVersion2 } from './store-fixture.js';
+import {
+  openCurrent,
+  openTestStore,
+  openVersion1,
+  openVersion2,
+  openVersion3,
+} from './store-fixture.js';
 
 const MINUTE = 60_000;
 
@@ -256,7 +262,8 @@ describe('GrantStore and the schema versions', () => {
   it.each([
     [1, openVersion1],
     [2, openVersion2],
-    [3, openCurrent],
+    [3, openVersion3],
+    [4, openCurrent],
   ])('GrantStore works on a database of version %i', (version, openVersion) => {
     const db = openVersion();
     try {
