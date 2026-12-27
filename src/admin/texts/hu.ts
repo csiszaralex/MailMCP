@@ -1,6 +1,7 @@
 import { DISPLAY_NAME_MAX_CHARS, NAME_MAX_CHARS } from '../../config/names.js';
 import type { FieldError } from '../../config/registry.js';
 import { DESCRIPTION_MAX_CHARS } from '../../config/schema.js';
+import { MAX_DAYS, MAX_VALUE_LENGTH } from '../../filter/rule.js';
 import type { TestOutcome } from '../../mail/connection-test.js';
 
 const list = (xs: readonly string[]): string =>
@@ -169,6 +170,9 @@ export const hu = {
   stAsk: 'küldés előtt kérdez',
   stLimit: (level: string) => `Legfeljebb ${level}`,
   stNoPurpose: 'nincs megadva, mire való',
+  stFilter: 'van szűrő',
+  stNoFilter: 'nincs szűrő',
+  stBadFilter: 'a szűrő nem olvasható',
   testOk: (when: string) => `Az olvasás és a küldés is működik. Tesztelve: ${when}.`,
   testNever: 'Még nincs tesztelve.',
   testStale: 'A legutóbbi teszt óta módosult. Mentéskor újra teszteljük.',
@@ -235,6 +239,7 @@ export const hu = {
   reach: 'Elérhető fiókok',
   heldNote: (account: string, level: string) =>
     `${article(account)} ${account} fiók felső határa most csak ennyit enged: ${level}. Ha feljebb viszed a határt, ez a beállítás lép életbe.`,
+  accountFilterNote: 'A fiók saját szűrője is érvényes.',
   chooseLevel: 'Válaszd ki minden fióknál, mit tehet vele ez a végpont.',
   create: 'Végpont létrehozása',
   appliesTo: (clients: readonly string[]) =>
@@ -254,6 +259,147 @@ export const hu = {
   delEndpointNoOut: 'Nincs bejelentkezett kliens.',
   delEndpointFinal: 'A fiókok megmaradnak. A törlést nem lehet visszavonni.',
 
+  filter: 'Levélszűrő',
+  filterAdd: 'Szűrő hozzáadása',
+  filterEdit: 'Szűrő szerkesztése',
+  filterAccountLead:
+    'Minden végponton érvényes, a /mcp végponton is. Egy végpont tovább szűkítheti.',
+  filterAiReads: 'Amit ide írsz, azt az AI is olvassa.',
+  filterReady: 'A szűrő kész.',
+  filterPreparing: (percent: number) =>
+    `A szűrő készül (${String(percent)}%). Addig a keresés nem működik ezen a fiókon.`,
+  filterFailed:
+    'A szűrő nem készült el, ezért a keresés nem működik ezen a fiókon. A szerver újra próbálja.',
+  filterUnreadable:
+    'A mentett szűrő nem olvasható, ezért ez a fiók itt most nem elérhető. Írd meg újra.',
+  filterRewrite: 'Szűrő újraírása',
+  filterKept: 'A szűrő megmarad, és újra él, ha hozzáférést adsz.',
+  filterNoJs: 'A szűrő szerkesztéséhez JavaScript kell.',
+  filterNoPreview:
+    'Az összefoglaló most nem frissíthető. A szerver a mentéskor is ellenőrzi a szűrőt.',
+  /** Before the sentence of a filter on the overview. */
+  filterOf: (endpoint: string, account: string) => `${endpoint}, ${account} fiók szűrője`,
+  filterOfAccount: (account: string) => `${account} fiók saját szűrője`,
+  show: 'Csak az látszódjon, ami megfelel ennek',
+  hide: 'Rejtve maradjon, ami megfelel ennek',
+  filterStar: 'A * bármennyi karaktert helyettesít: a *@example.com a domain minden címét jelenti.',
+  filterValues:
+    'Több értéket vesszővel válassz el: elég, ha az egyik illik, a „nem” viszonyoknál pedig egyik sem illhet.',
+  filterAddress: 'A feladónál és a címzettnél csak az e-mail-cím számít, a név nem.',
+  filterImap:
+    'Csak olyan címke használható, amely a Gmail beállításai szerint IMAP-ban is látszik.',
+  filterDrafts:
+    'Az itt írt piszkozatokat ez a végpont a szűrőtől függetlenül látja. Más végpont csak akkor látja őket, ha ott a szűrők átengedik.',
+  filterDraftsAccount:
+    'Egy piszkozatot a szűrőtől függetlenül csak az a végpont lát, amelyiken készült. Más végpont csak akkor látja, ha ott a szűrők átengedik.',
+  addCondition: 'Feltétel',
+  addGroup: 'Csoport',
+  addConditionAria: 'Feltétel hozzáadása',
+  addGroupAria: 'Csoport hozzáadása',
+  removeCondition: 'Feltétel törlése',
+  removeGroup: 'Csoport törlése',
+  joinAria: 'A sorok között',
+  summary: 'Egy mondatban',
+  preset: 'Az utolsó 7 nap elrejtése a belépési kódok miatt',
+  fieldAria: 'Mit vizsgáljon',
+  relAria: 'Viszony',
+  valueAria: 'Érték',
+  daysAria: 'Napok száma',
+  days: 'nap',
+  fields: {
+    from: 'Feladó',
+    to: 'Címzett/másolat',
+    subject: 'Tárgy',
+    attach: 'Melléklet',
+    date: 'Dátum',
+  },
+  labelName: { gmail: 'Címke', server: 'Mappa' },
+  rels: {
+    is: 'egyezik',
+    isnot: 'nem egyezik',
+    has: 'tartalmazza',
+    hasnot: 'nem tartalmazza',
+    yes: 'van',
+    no: 'nincs',
+    older: 'régebbi, mint',
+    newer: 'újabb, mint',
+  },
+  placeholders: {
+    from: 'anna@example.com, *@example.com',
+    to: 'me@example.com, *@example.com',
+    subject: 'számla, nyugta',
+    label: 'Számlák, Munka/Ügyfelek',
+  },
+  pickLabel: 'Válassz a listából',
+  /** Before the name. */
+  missingName: 'Hiányzik',
+  noList: 'A lista most nem kérdezhető le, ezért írd be a pontos nevet.',
+  /** `noun` is one of words.noun, in both. */
+  gone: (noun: string) =>
+    `Ez a ${noun} már nem létezik. Amíg nem javítod, a fiók levelei itt nem érhetők el.`,
+  noMatch: (noun: string) => `Most egyetlen ${noun} sem illik erre.`,
+  nearlyAll:
+    'Ez szinte minden levelet elrejt, mert elég, ha a tagadó feltételek egyike igaz. Valószínűleg „és” kell közéjük.',
+  /** The parts of the sentence that says a filter. */
+  words: {
+    and: 'és',
+    or: 'vagy',
+    missing: '?',
+    quote: (x: string) => `„${x}”`,
+    from: {
+      has: (x: string) => `a feladó címében szerepel: ${x}`,
+      hasnot: (x: string) => `a feladó címében nem szerepel: ${x}`,
+      is: (x: string) => `a feladó ${x}`,
+      isnot: (x: string) => `a feladó nem ${x}`,
+    },
+    to: {
+      has: (x: string) => `a címzett/másolat címében szerepel: ${x}`,
+      hasnot: (x: string) => `a címzett/másolat címében nem szerepel: ${x}`,
+      is: (x: string) => `a címzett/másolat ${x}`,
+      isnot: (x: string) => `a címzett/másolat nem ${x}`,
+    },
+    subject: {
+      has: (x: string) => `a tárgyban szerepel: ${x}`,
+      hasnot: (x: string) => `a tárgyban nem szerepel: ${x}`,
+      is: (x: string) => `a tárgy ${x}`,
+      isnot: (x: string) => `a tárgy nem ${x}`,
+    },
+    labels: {
+      gmail: {
+        has: (x: string) => `a címke nevében szerepel: ${x}`,
+        hasnot: (x: string) => `a címke nevében nem szerepel: ${x}`,
+        is: (x: string) => `a címke ${x}`,
+        isnot: (x: string) => `a címke nem ${x}`,
+      },
+      server: {
+        has: (x: string) => `a mappa nevében szerepel: ${x}`,
+        hasnot: (x: string) => `a mappa nevében nem szerepel: ${x}`,
+        is: (x: string) => `a mappa ${x}`,
+        isnot: (x: string) => `a mappa nem ${x}`,
+      },
+    },
+    noun: { gmail: 'címke', server: 'mappa' },
+    attach: { yes: 'van melléklete', no: 'nincs melléklete' },
+    date: {
+      older: (days: string) => `${days} napnál régebbi`,
+      newer: (days: string) => `${days} napnál újabb`,
+    },
+    showOnly: (show: string) => `Csak ez látszik: ${show}.`,
+    hideOnly: (hide: string) => `Minden látszik, kivéve: ${hide}.`,
+    both: (show: string, hide: string) =>
+      `Csak ez látszik: ${show}. Ebből is rejtve marad: ${hide}.`,
+    neither: 'Minden levél látszik.',
+  },
+  eAddrList: 'Írj be egy címet, vagy töröld ezt a sort.',
+  eAddrOdd: (x: string) => `Ez nem teljes cím: „${x}”. Írj * jelet oda, ahol bármi állhat.`,
+  eAddrDomain: (domain: string) => `A domain minden címéhez ezt írd be: *@${domain}`,
+  eOnlyStar: 'A * magában mindenre illik. Írj mellé valamit, vagy töröld ezt a sort.',
+  eTextList: 'Adj meg egy értéket, vagy töröld ezt a sort.',
+  eDays: `1 és ${String(MAX_DAYS)} közötti napot adj meg.`,
+  eLong: `Ez túl hosszú, legfeljebb ${String(MAX_VALUE_LENGTH)} karakter lehet.`,
+  eMany: (most: number) => `Ide legfeljebb ${String(most)} feltétel fér.`,
+  eBroken: 'A szűrő hibásan érkezett meg. A mentett szűrőt látod.',
+
   /** Why a save was refused, by FieldError and then by the name Registry gives the field. */
   errors: {
     invalid: {
@@ -268,6 +414,7 @@ export const hu = {
       description: `Egy sorban írd le, mire való a fiók, legfeljebb ${String(DESCRIPTION_MAX_CHARS)} karakterrel.`,
       signature: 'Ez az aláírás nem menthető.',
       limit: 'Válassz felső határt.',
+      filter: 'Ez a szűrő így nem menthető.',
       slug: `Az URL végén csak kisbetű, szám és kötőjel lehet, legfeljebb ${String(NAME_MAX_CHARS)} karakter.`,
       key: 'Ez már nem létezik. Lehet, hogy törölted.',
       endpointKey: 'Ez a végpont már nem létezik. Lehet, hogy törölted.',

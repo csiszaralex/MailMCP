@@ -130,6 +130,7 @@ body {
 h1,
 h2,
 h3,
+h4,
 p,
 ul,
 fieldset {
@@ -156,7 +157,8 @@ h1 small {
 h2 {
   font: 600 1.25rem/1.25 var(--din);
 }
-h3 {
+h3,
+h4 {
   font: 600 1.0625rem/1.3 var(--din);
 }
 .icon {
@@ -930,7 +932,7 @@ input.mid {
   display: grid;
   gap: 1.15rem;
 }
-form:not(:has([value='server']:checked)) .if-server,
+form:not(:has([name='kind'][value='server']:checked)) .if-server,
 form:not(:has([name='limit'][value='send']:checked)) .if-send {
   display: none;
 }
@@ -1307,9 +1309,11 @@ dialog form {
   font-weight: 600;
   font-size: 0.9375rem;
 }
-form:not(:has([value='gmail']:checked)) .if-gmail,
-.editor:not(:has([name='auth'][value='google']:checked):has([value='gmail']:checked)) .if-google,
-.editor:has([name='auth'][value='google']:checked):has([value='gmail']:checked) .if-password {
+form:not(:has([name='kind'][value='gmail']:checked)) .if-gmail,
+.editor:not(:has([name='auth'][value='google']:checked):has([name='kind'][value='gmail']:checked))
+  .if-google,
+.editor:has([name='auth'][value='google']:checked):has([name='kind'][value='gmail']:checked)
+  .if-password {
   display: none;
 }
 .limitpick:not(:has([value='read']:checked)) .does-read,
@@ -1356,6 +1360,9 @@ form:not(:has([value='gmail']:checked)) .if-gmail,
   margin-top: 0.15rem;
   line-height: 1.3;
 }
+.fixed + .under {
+  margin-top: 0.45rem;
+}
 .limits .under {
   min-height: 1.1rem;
 }
@@ -1378,6 +1385,40 @@ form:not(:has([value='gmail']:checked)) .if-gmail,
 }
 .board .tools .btn {
   margin: 0;
+}
+.filtered {
+  display: inline-grid;
+  place-items: center;
+  position: relative; /* keeps its .sr text inside the board, which scrolls sideways */
+  width: 2rem;
+  height: 1.75rem;
+  margin-left: -0.1rem;
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  background: var(--sheet);
+  color: var(--blue);
+}
+.filtered .icon {
+  width: 0.9375rem;
+  height: 0.9375rem;
+}
+:root[data-theme='dark'] .filtered {
+  color: #8fb0ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .filtered {
+    color: #8fb0ff;
+  }
+}
+.filtered.warned .icon {
+  color: var(--red);
+}
+.filtered:hover {
+  background: var(--hover);
+  border-color: var(--blue);
+}
+.filtered:active {
+  background: var(--press);
 }
 .pop {
   font-size: 1rem;
@@ -1532,6 +1573,294 @@ form:not(:has([value='gmail']:checked)) .if-gmail,
 .held {
   font-size: 0.875rem;
   color: var(--soft);
+}
+
+/* The filter editor; filter.js builds its lines */
+.filterpick {
+  justify-items: stretch;
+}
+.filterbox,
+.grantfilter {
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.filterbox > .btn {
+  justify-self: start;
+}
+.filterbox > :is(.good, .bad),
+.filterbox .error {
+  font-size: 0.875rem;
+}
+.grant > .grantfilter {
+  grid-column: 1 / -1;
+}
+.kept,
+.grant:has(> .seg [value='none']:checked):not(:has([data-wrong])) .grantfilter > * {
+  display: none;
+}
+.grant:has(> .seg [value='none']:checked) .filterbox[data-filtered] ~ .kept.kept.kept {
+  display: block;
+}
+.grant:has(> .seg [value='none']:checked):not(:has([data-filtered], [data-wrong])) .grantfilter {
+  display: none;
+}
+.filter {
+  display: grid;
+  min-width: 0;
+}
+.filter > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+  width: fit-content;
+  max-width: 100%;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 1rem;
+}
+.filter > summary::-webkit-details-marker {
+  display: none;
+}
+.filter > summary:hover .btn {
+  background: var(--hover);
+  border-color: var(--blue);
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.filter[open] > summary .btn {
+  background: var(--press);
+}
+.filterbox[data-filtered] .to-add,
+.filterbox:not([data-filtered]) .to-edit,
+.js .filter[open] > summary > :is(.says, .caution),
+html:not(.js) .builder,
+html:not(.js) [data-rewrite] {
+  display: none;
+}
+.says {
+  font-size: 0.875rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.says:empty {
+  display: none;
+}
+.filterform {
+  container: form / inline-size;
+  margin-top: 0.8rem;
+  padding: 1.1rem 1.25rem 1.25rem;
+  border-radius: 1rem;
+  background: var(--shade);
+}
+.builder {
+  display: grid;
+  gap: 1.5rem;
+}
+.half {
+  display: grid;
+  gap: 0.7rem;
+  min-width: 0;
+}
+.group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.6rem;
+  min-width: 0;
+}
+.group:not(.root) {
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--sheet);
+}
+.items {
+  container: lines / inline-size;
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.items:empty {
+  display: none;
+}
+.joiner {
+  display: none;
+}
+.group.many {
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 0.9rem;
+}
+.group.many > .joiner {
+  display: grid;
+  align-items: center;
+  position: relative;
+}
+.group.many > .joiner::before {
+  content: '';
+  position: absolute;
+  inset: 1.2rem -0.55rem 1.2rem 50%;
+  border: 2px solid var(--edge);
+  border-right: 0;
+  border-radius: 0.7rem 0 0 0.7rem;
+}
+.group.many > .adds {
+  grid-column: 2;
+}
+.joiner .seg {
+  grid-auto-flow: row;
+  padding: 3px;
+}
+.joiner .seg label {
+  min-height: 1.75rem;
+  padding: 0 0.6rem;
+  font-size: 0.875rem;
+}
+.adds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.cond {
+  display: grid;
+  grid-template-columns: 10rem 10.2rem minmax(6rem, 1fr) 2.25rem;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+}
+.cond > :is(.error, .hint, .caution) {
+  grid-column: 1 / -1;
+}
+.cond > :is(select, input),
+.days > input {
+  min-height: 2.5rem;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.9375rem;
+  min-width: 0;
+}
+.cond > .remove {
+  grid-column: 4;
+  grid-row: 1;
+  width: 2.25rem;
+  min-height: 2.25rem;
+}
+.cond > .seg {
+  justify-self: start;
+}
+.cond > .seg label {
+  min-height: 2rem;
+}
+.days {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.days > input {
+  width: 4.5rem;
+}
+.caution {
+  display: flex;
+  gap: 0.4rem;
+  align-items: flex-start;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.caution .icon {
+  color: var(--red);
+  margin-top: 0.1rem;
+}
+.half > .caution {
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--toast-line);
+  border-radius: 0.9rem;
+  background: var(--toast);
+  color: var(--toast-ink);
+}
+.half > .caution .icon {
+  color: inherit;
+}
+.rules {
+  display: grid;
+  gap: 0.25rem;
+}
+.sentence {
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  background: var(--sheet);
+  overflow-wrap: anywhere;
+}
+.sentence h4 {
+  font-size: 0.9375rem;
+  margin-bottom: 0.15rem;
+}
+.preset {
+  justify-self: start;
+  border-style: dashed;
+  white-space: normal;
+  text-align: left;
+}
+@container lines (max-width: 33rem) {
+  .cond {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 2.25rem;
+  }
+  .cond > :is([data-value], .days) {
+    grid-column: 1 / 3;
+    grid-row: 2;
+  }
+  .cond > .remove {
+    grid-column: 3;
+  }
+  .items > .cond + .cond {
+    padding-top: 0.6rem;
+    border-top: 1px solid var(--line);
+  }
+}
+@container form (max-width: 27rem) {
+  .group.many {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .group.many > .joiner {
+    justify-items: start;
+  }
+  .group.many > .joiner::before {
+    display: none;
+  }
+  .group.many > .adds {
+    grid-column: 1;
+  }
+  .joiner .seg {
+    grid-auto-flow: column;
+    width: auto;
+  }
+  .joiner .seg label {
+    padding: 0 1rem;
+    min-height: 2.25rem;
+  }
+  .group.many > .items {
+    padding-left: 0.6rem;
+    border-left: 2px solid var(--edge);
+  }
+  .group:not(.root) {
+    padding: 0.6rem;
+  }
+}
+/* Two drop-downs side by side would cut off "nem tartalmazza" */
+@container lines (max-width: 23.5rem) {
+  .cond {
+    grid-template-columns: minmax(0, 1fr) 2.25rem;
+  }
+  .cond > :is([data-relation], .seg) {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .cond > :is([data-value], .days) {
+    grid-column: 1;
+    grid-row: 3;
+  }
+  .cond > .remove {
+    grid-column: 2;
+  }
 }
 /* Toast tones: an icon and the words carry the meaning, the colour supports them */
 .toast {
@@ -1765,6 +2094,17 @@ form:not(:has([value='gmail']:checked)) .if-gmail,
   }
   .seg {
     width: 100%;
+  }
+  .cond > .seg,
+  .joiner .seg {
+    width: auto;
+  }
+  .filterform {
+    padding: 1rem;
+  }
+  .filtered {
+    width: 2.5rem;
+    height: 2.4rem;
   }
   .seg:has([name='auth']) {
     grid-auto-columns: auto;

@@ -3,6 +3,8 @@ import { createAdminApp } from '../../src/admin/app.js';
 import type { CredentialChecker } from '../../src/auth/credentials.js';
 import { totpAt } from '../../src/auth/totp.js';
 import type { Account } from '../../src/config/types.js';
+import type { IndexState } from '../../src/filter/index-builder.js';
+import type { FilterRule } from '../../src/filter/rule.js';
 import type { GoogleOAuth } from '../../src/google/oauth.js';
 import { GoogleTokens } from '../../src/google/tokens.js';
 import type { GoogleRecord, HttpErrorRecord } from '../../src/log.js';
@@ -39,12 +41,23 @@ export interface FakeTester {
   answer: () => TestOutcome | Promise<TestOutcome>;
 }
 
+/** Stands in for FilterIndex and for the mail server's list of labels. */
+export interface FakeFilters {
+  /** What the pages asked the state of. */
+  states: { account: Account; rule: FilterRule }[];
+  state: IndexState;
+  /** The accounts whose labels were asked for. */
+  listed: Account[];
+  labels: () => string[] | null | Promise<string[] | null>;
+}
+
 export interface AdminTest {
   /** The public side; its db, clock and registry are the admin's too. */
   main: TestApp;
   app: ReturnType<typeof createAdminApp>;
   credentials: CredentialChecker;
   tester: FakeTester;
+  filters: FakeFilters;
   records: AdminLogRecord[];
   httpErrors: HttpErrorRecord[];
   /** What GoogleTokens logged. */
@@ -114,6 +127,12 @@ export function createAdminTest(
   const googleRecords: GoogleRecord[] = [];
   const credentials = credentialsFor(main.store, main.now, 'admin');
   const tester: FakeTester = { logins: [], answer: () => ({ result: 'ok' }) };
+  const filters: FakeFilters = {
+    states: [],
+    state: { kind: 'ready' },
+    listed: [],
+    labels: () => null,
+  };
   let ip = CLIENT_IP;
   const googleTokens = new GoogleTokens({
     oauth: own.oauth,
@@ -138,6 +157,16 @@ export function createAdminTest(
     },
     credentialFor: credentialLookup(main.registry, googleTokens),
     google: own.oauth,
+    filterIndex: {
+      state: (account, rule) => {
+        filters.states.push({ account, rule });
+        return filters.state;
+      },
+    },
+    labelsOf: async (account) => {
+      filters.listed.push(account);
+      return filters.labels();
+    },
     behindProxy,
     remoteAddress: () => ip,
     log: (record) => {
@@ -173,6 +202,7 @@ export function createAdminTest(
     app,
     credentials,
     tester,
+    filters,
     records,
     httpErrors,
     googleRecords,

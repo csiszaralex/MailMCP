@@ -3,6 +3,7 @@ import type { Account, AuthMethod } from '../config/types.js';
 import type { Fields } from '../http/form-body.js';
 import type { TestOutcome } from '../mail/connection-test.js';
 import type { AccountRow, TestRecord } from '../store/config-store.js';
+import { filterInput, KEEP } from './filter-form.js';
 import { parseLevel } from './level-changes.js';
 import type { Texts } from './texts/index.js';
 
@@ -27,6 +28,8 @@ export interface AccountValues {
   /** Empty if none was sent. */
   limit: '' | AccountInput['limit'];
   ask: boolean;
+  /** As readFilter in filter-form.ts reads it: KEEP if it stays. */
+  filter: string;
 }
 
 /** The form fields whose names Registry does not use. */
@@ -61,6 +64,7 @@ export const NEW_ACCOUNT: AccountValues = {
   ...DEFAULT_PORTS,
   limit: 'read',
   ask: true,
+  filter: KEEP,
 };
 
 const ownUsername = ({ username, address }: AccountRow): string =>
@@ -96,6 +100,7 @@ export function valuesOf(row: AccountRow): AccountValues {
     ...servers,
     limit: row.limit,
     ask: row.askBeforeSend,
+    filter: KEEP,
   };
 }
 
@@ -122,6 +127,8 @@ export function readValues(form: Fields): AccountValues {
     limit: parseLevel(form.limit) ?? '',
     // A browser leaves an empty checkbox out.
     ask: form.ask !== undefined,
+    // An older page has no such field, and must not remove the filter.
+    filter: form.filter ?? KEEP,
   };
 }
 
@@ -141,6 +148,7 @@ export function inputOf(
   saved: AccountRow | undefined,
 ): { input: AccountInput; errors: Record<string, FieldError> } {
   const { kind, limit } = values;
+  const filter = filterInput(values.filter);
   return {
     input: {
       name: values.name,
@@ -155,9 +163,13 @@ export function inputOf(
       smtp: { host: values.smtpHost, port: portOf(values.smtpPort) },
       limit: limit === '' ? 'read' : limit,
       askBeforeSend: values.ask,
-      filter: 'keep',
+      // Never saved so: the error refuses it.
+      filter: filter === undefined ? KEEP : filter,
     },
-    errors: limit === '' ? { limit: 'invalid' } : {},
+    errors: {
+      ...(limit === '' && { limit: 'invalid' }),
+      ...(filter === undefined && { filter: 'invalid' }),
+    },
   };
 }
 

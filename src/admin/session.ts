@@ -33,6 +33,11 @@ export interface Session {
   /** The Google sign-in under way. */
   signIn: SignInSlot;
   draft: AccountDraft | null;
+  /**
+   * The names the filter editor was given last, by account key, for the warnings of its preview. They
+   * only count for the connection they came from.
+   */
+  labels: Map<string, { connectionKey: string; names: readonly string[] }>;
 }
 
 interface Entry {
@@ -62,6 +67,7 @@ export class SessionStore {
         held: new PasswordSlot(this.#clock),
         signIn: new SignInSlot(this.#clock),
         draft: null,
+        labels: new Map(),
       },
       createdAt: now,
       usedAt: now,

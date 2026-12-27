@@ -3,6 +3,8 @@
 // Handlers sit on the document, so parts swapped in by a live form need no wiring.
 // The CSP allows no inline script or style and no eval (D70): set attributes and classes only.
 
+import { startFilters } from './filter.js';
+
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const on = (type, sel, fn, opt) =>
@@ -168,11 +170,24 @@ on('click', '.seg.two', (seg, e) => {
   other.dispatchEvent(new Event('input', { bubbles: true }));
 });
 
+// Before the focus below, which may belong into one of its lines.
+const form = $('#editor');
+const filters = form && startFilters(form, () => refresh());
+
+// A link from the overview opens the filter it points to, and the section around it.
+const openTarget = () => {
+  const target = document.getElementById(location.hash.slice(1));
+  if (!target) return;
+  for (let d = target.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  target.scrollIntoView({ block: 'center' });
+};
+openTarget();
+addEventListener('hashchange', openTarget);
+
 // After a refused save, land on the field to fix, or on the message when no single field is at fault.
 ($('[aria-invalid]') ?? $('.problem'))?.focus();
 
 // Editors
-const form = $('#editor');
 const setBar = (el, own, limit) =>
   Object.assign(el.dataset, { own, limit, eff: Math.min(own, limit) });
 
@@ -186,7 +201,7 @@ const refresh =
       el.type === 'radio' || el.type === 'checkbox'
         ? el.checked !== el.defaultChecked
         : el.value !== el.defaultValue;
-    const edited = plain.filter(changed);
+    const edited = [...plain.filter(changed), ...filters.edited()];
     const dirty = 'unsaved' in form.dataset || edited.length > 0;
     $('.dirty', form).hidden = !dirty;
     form.classList.toggle('is-dirty', dirty);

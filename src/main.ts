@@ -2,6 +2,7 @@ import { serve, type ServerType } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import type { Context } from 'hono';
 import { createAdminApp } from './admin/app.js';
+import { labelLister } from './admin/labels.js';
 import { CimdResolver } from './auth/cimd.js';
 import { CredentialChecker } from './auth/credentials.js';
 import { AuthorizationFlow, endpointLookup } from './auth/flow.js';
@@ -164,6 +165,8 @@ if (admin !== undefined) {
       tester: new ConnectionTester({ connectImap, verifySmtp, clock: Date.now }),
       credentialFor,
       google: googleOAuth,
+      filterIndex,
+      labelsOf: labelLister(pool),
       behindProxy,
       remoteAddress,
       log: stderrAdminLogger,

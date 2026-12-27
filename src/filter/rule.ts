@@ -8,8 +8,8 @@ import { parseJsonText } from '../boundary.js';
 export const MAX_CONDITIONS = 20;
 /** Part of fixedKey: raise it when the matching changes, so that the indexes are rebuilt (D106). */
 const MATCHER_VERSION = 1;
-const MAX_VALUE_LENGTH = 500;
-const MAX_DAYS = 9999;
+export const MAX_VALUE_LENGTH = 500;
+export const MAX_DAYS = 9999;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STAR = '*'.charCodeAt(0);
 
