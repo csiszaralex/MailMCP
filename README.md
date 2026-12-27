@@ -133,14 +133,17 @@ Nem kötelező. Nélküle minden fiók alkalmazásjelszóval lép be. Egy saját
 
 1. A [Google Cloud konzolon](https://console.cloud.google.com/) hozz létre egy projektet, és nyisd meg benne a [Google Auth Platform](https://console.cloud.google.com/auth/overview) oldalát. Add meg az app nevét (például MailMCP) és a kapcsolattartó címet.
 2. Az **Audience** oldalon a felhasználók típusa **External** legyen. Utána tedd közzé az appot a **Publish app** gombbal, hogy az állapota **In production** legyen. „Testing” állapotban a Google 7 nap után megszünteti a belépést, a közzétett appnál nincs ilyen határidő ([Google-leírás](https://developers.google.com/identity/protocols/oauth2#expiration)).
-3. Ellenőrzést (verification) saját használatra nem kell kérned. Nélküle belépéskor megjelenik a „nem ellenőrzött app” figyelmeztetés, és legfeljebb 100 felhasználó léphet be ([Google-leírás](https://support.google.com/cloud/answer/7454865)).
-4. A **Clients** oldalon hozz létre egy **Web application** típusú klienst. Az **Authorized redirect URIs** közé pontosan ezt vedd fel: `<MAILMCP_ADMIN_URL>/google/callback`. Lokálisan ez `http://127.0.0.1:8788/google/callback`. Az admin címnek nem kell az internetről elérhetőnek lennie, mert a böngésződ nyitja meg. A hostnevének viszont nyilvános végződése legyen (például `.com`), a `.lan` végűt a Google nem fogadja el.
-5. A kliens azonosítóját a `MAILMCP_GOOGLE_CLIENT_ID`, a titkát a `MAILMCP_GOOGLE_CLIENT_SECRET` változóba írd. A teljes titkot a Google csak a létrehozáskor mutatja meg. Mindkét változó kell, csak az egyikkel a szerver nem indul el.
-6. Indítsd újra a szervert. A Gmail típusú fiókoknál megjelenik a [Google-bejelentkezés](#a-fiókok-belépési-módja).
+3. A **Data Access** oldalon vedd fel ezt a három jogosultságot: `openid`, `.../auth/userinfo.email` és `https://mail.google.com/`. A Gmail API-t nem kell bekapcsolnod, a szerver IMAP-on és SMTP-n éri el a leveleket.
+4. Ellenőrzést (verification) saját használatra nem kell kérned. Nélküle belépéskor megjelenik a „nem ellenőrzött app” figyelmeztetés, és legfeljebb 100 felhasználó léphet be ([Google-leírás](https://support.google.com/cloud/answer/7454865)).
+5. A **Clients** oldalon hozz létre egy **Web application** típusú klienst. Az **Authorized redirect URIs** közé pontosan ezt vedd fel: `<MAILMCP_ADMIN_URL>/google/callback`. Lokálisan ez `http://127.0.0.1:8788/google/callback`. Az admin címnek nem kell az internetről elérhetőnek lennie, mert a böngésződ nyitja meg. A hostnevének viszont nyilvános végződése legyen (például `.com`), a `.lan` végűt a Google nem fogadja el. A módosítás 5 perc és néhány óra között lép életbe, ezért egy friss kliensnél az átirányítási cím hibája magától is elmúlhat.
+6. A kliens azonosítóját a `MAILMCP_GOOGLE_CLIENT_ID`, a titkát a `MAILMCP_GOOGLE_CLIENT_SECRET` változóba írd. A teljes titkot a Google csak a létrehozáskor mutatja meg. Mindkét változó kell, csak az egyikkel a szerver nem indul el.
+7. Indítsd újra a szervert. A Gmail típusú fiókoknál megjelenik a [Google-bejelentkezés](#a-fiókok-belépési-módja).
 
 Ha nyilvános és lokális szervered is van, mindkettőhöz hozz létre külön klienst ugyanabban a projektben, hogy a lokális gépen ne legyen ott a nyilvános szerver titka.
 
 Ha később másik klienst állítasz be, a Google-fiókok oldalán a „Belépés újra” gombbal újra be kell lépned.
+
+A Google törli azt a klienst, amelyet hat hónapig nem használsz. Előtte 30 nappal levélben szól, és a törlés után még 30 napig vissza lehet állítani ([Google-leírás](https://support.google.com/cloud/answer/15549257)).
 
 ## Konténer
 
