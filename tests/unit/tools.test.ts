@@ -9,6 +9,9 @@ import type { MailWriter } from '../../src/mail/write-types.js';
 import { decodeCursor, encodeMessageId, encodeThreadId } from '../../src/ids.js';
 import { UNTRUSTED_NOTE } from '../../src/tools/result.js';
 import { MailError } from '../../src/errors.js';
+import type { AccountFilter } from '../../src/config/snapshot.js';
+import { describeRule, type FilterRule } from '../../src/filter/rule.js';
+import { ruleFrom } from './config-row-fixture.js';
 import {
   ATTACHMENT_SIZE_NOTE,
   GMAIL_LINK_NOTE,
@@ -179,6 +182,7 @@ describe('tool calls', () => {
         provider: 'imap',
         level: 'read',
         description: null,
+        filter: null,
       },
     ]);
   });
@@ -908,6 +912,7 @@ describe('account descriptions (D52)', () => {
         provider: 'imap',
         level: 'read',
         description: 'Bookings and guests',
+        filter: null,
       },
       {
         id: 'b',
@@ -916,6 +921,7 @@ describe('account descriptions (D52)', () => {
         provider: 'imap',
         level: 'read',
         description: null,
+        filter: null,
       },
     ]);
   });
@@ -1244,5 +1250,214 @@ describe('the accounts of an endpoint (D63)', () => {
         'No mail account is available on this endpoint. The owner can give it access in the MailMCP admin interface.',
       );
     }
+  });
+});
+
+describe('what the model is told about a filter (D111-D113)', () => {
+  const OFFICE = testAccount({ key: 'k1', id: 'office', address: 'office@example.org' });
+  const BAR = testAccount({ key: 'k2', id: 'bar', address: 'bar@example.org' });
+  const NONE: AccountFilter = { kind: 'none' };
+  const BROKEN: AccountFilter = { kind: 'broken' };
+  const rules = (...list: FilterRule[]): AccountFilter => ({ kind: 'rules', rules: list });
+  /** A rule that shows only the mail whose subject contains `value`. */
+  const subject = (value: string): FilterRule => ({
+    show: { op: 'and', items: [{ field: 'subject', rel: 'has', value }] },
+    hide: { op: 'or', items: [] },
+  });
+  const SENDER = 'Only this mail is visible: sender is bob@example.com.';
+  const BROKEN_TEXT = "The owner's filter is broken, so no mail of this account can be read.";
+  const LINE = '  Only part of this mailbox is visible here. ';
+  const CLOSING =
+    'Mail hidden by a filter exists but cannot be read here: say so instead of claiming that it does not exist.';
+
+  interface Options {
+    accounts?: Account[];
+    name?: string;
+    methods?: Partial<MailProvider>;
+  }
+
+  /** A client of an endpoint of OFFICE and BAR with these filters, by account key. */
+  async function clientOf(
+    filters: Record<string, AccountFilter>,
+    options: Options = {},
+  ): Promise<Client> {
+    const accounts = options.accounts ?? [OFFICE, BAR];
+    const server = buildMcpServer(
+      scopeOf(accounts, options.name, new Map(Object.entries(filters))),
+      {
+        ...deps,
+        providerFor: (key) => ({
+          ...fakeProvider(testAccount({ ...accounts.find((a) => a.key === key) })),
+          ...options.methods,
+        }),
+      },
+    );
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: 'test', version: '0.0.0' });
+    await client.connect(clientTransport);
+    clients.push(client);
+    return client;
+  }
+
+  const answer = async (client: Client, name: string, args: object = {}): Promise<object> => {
+    const result = await client.callTool({ name, arguments: { ...args } });
+    return JSON.parse(textOf(result)) as object;
+  };
+
+  const filtersListed = async (client: Client): Promise<(string | null)[]> =>
+    ((await answer(client, 'list_accounts')) as { filter: string | null }[]).map((a) => a.filter);
+
+  const linesOf = (client: Client): string[] => (client.getInstructions() ?? '').split('\n');
+
+  it('adds nothing to the instructions and gives null without a filter', async () => {
+    const client = await clientOf({ k1: NONE, k2: NONE });
+    expect(client.getInstructions()).not.toContain('filter');
+    expect(client.getInstructions()).not.toContain('visible');
+    expect(await filtersListed(client)).toEqual([null, null]);
+  });
+
+  it('describes the rule under its account and ends with what to say about hidden mail', async () => {
+    const client = await clientOf({ k1: NONE, k2: rules(ruleFrom('bob')) });
+    expect(linesOf(client)).toEqual([
+      'Mail accounts on this endpoint:',
+      '- office = a, office@example.org (IMAP, read)',
+      '- bar = a, bar@example.org (IMAP, read)',
+      `${LINE}${SENDER}`,
+      'Message, thread and draft ids carry their account, and reply and forward send from the account of the original message.',
+      'When the user names no account and the conversation does not make clear which one they mean, ask before searching one account, drafting or sending.',
+      CLOSING,
+    ]);
+    expect(await filtersListed(client)).toEqual([null, SENDER]);
+  });
+
+  it('gives the sentences of two rules and says that both count', async () => {
+    const client = await clientOf(
+      { k1: rules(ruleFrom('bob'), subject('invoice')) },
+      { accounts: [OFFICE], name: 'Office' },
+    );
+    const both = `Two filters apply, and a message has to pass both. ${SENDER} Only this mail is visible: subject contains "invoice".`;
+    expect(linesOf(client)).toEqual([
+      'This endpoint serves one mail account:',
+      '- office = a, office@example.org (IMAP, read)',
+      `${LINE}${both}`,
+      CLOSING,
+    ]);
+    expect(await filtersListed(client)).toEqual([both]);
+  });
+
+  it.each([
+    ['a broken filter', { k1: BROKEN, k2: NONE }],
+    ['an account without an entry, which is a bug', { k2: NONE }],
+  ] as [string, Record<string, AccountFilter>][])(
+    'says that nothing can be read: %s',
+    async (_, filters) => {
+      const client = await clientOf(filters);
+      expect(linesOf(client)).toContain(`  ${BROKEN_TEXT}`);
+      expect(linesOf(client).at(-1)).toBe(CLOSING);
+      expect(await filtersListed(client)).toEqual([BROKEN_TEXT, null]);
+    },
+  );
+
+  it('cuts a long rule in the instructions at 500 characters and lists it in full', async () => {
+    const long = rules(subject('x'.repeat(500)));
+    const full = describeRule(subject('x'.repeat(500)));
+    const client = await clientOf({ k1: long, k2: NONE });
+    expect(linesOf(client)).toContain(`${LINE}${full.slice(0, 500)} (full text in list_accounts)`);
+    expect(await filtersListed(client)).toEqual([full, null]);
+  });
+
+  it('keeps a sentence of exactly 500 characters whole', async () => {
+    const overhead = describeRule(subject('x')).length - 1;
+    const rule = subject('x'.repeat(500 - overhead));
+    const client = await clientOf({ k1: rules(rule), k2: NONE });
+    expect(describeRule(rule)).toHaveLength(500);
+    expect(linesOf(client)).toContain(`${LINE}${describeRule(rule)}`);
+  });
+
+  it('does not cut a character of two code units in half', async () => {
+    // The pair takes the places 499 and 500 of the sentence.
+    const before = describeRule(subject('x')).indexOf('x');
+    const value = `${'x'.repeat(499 - before)}\u{1F600}tail`;
+    const full = describeRule(subject(value));
+    const client = await clientOf({ k1: rules(subject(value)), k2: NONE });
+    expect(linesOf(client)).toContain(`${LINE}${full.slice(0, 499)} (full text in list_accounts)`);
+  });
+
+  it('keeps a rule with line breaks in its values on one line', async () => {
+    const client = await clientOf({
+      k1: rules(subject('one\r\ntwo\u2028three\u0085four')),
+      k2: NONE,
+    });
+    expect(client.getInstructions()).toContain(
+      `${LINE}Only this mail is visible: subject contains "one two three four".\n`,
+    );
+    expect(client.getInstructions()).not.toMatch(/[\r\u2028\u0085]/);
+  });
+
+  it.each([
+    ['search', 'messages', { query: 'hello' }],
+    ['list_drafts', 'drafts', { account: 'bar' }],
+  ])('%s names the asked accounts that have a filter', async (tool, _, args) => {
+    const unfiltered = await clientOf({ k1: NONE, k2: NONE });
+    expect(await answer(unfiltered, tool, args)).toMatchObject({ filteredAccounts: [] });
+    const filtered = await clientOf({ k1: NONE, k2: rules(ruleFrom('bob')) });
+    expect(await answer(filtered, tool, args)).toMatchObject({ filteredAccounts: ['bar'] });
+    const broken = await clientOf({ k1: NONE, k2: BROKEN });
+    expect(await answer(broken, tool, args)).toMatchObject({ filteredAccounts: ['bar'] });
+  });
+
+  it('names only the account a call asks', async () => {
+    const client = await clientOf({ k1: NONE, k2: rules(ruleFrom('bob')) });
+    expect(await answer(client, 'search', { account: 'office' })).toMatchObject({
+      filteredAccounts: [],
+    });
+    expect(await answer(client, 'list_drafts', { account: 'office' })).toMatchObject({
+      filteredAccounts: [],
+    });
+  });
+
+  it('names a filtered account whether or not the query matched anything', async () => {
+    const filters = { k1: rules(ruleFrom('bob')), k2: NONE };
+    const empty = () => Promise.resolve({ total: 0, messages: [] });
+    const nothing = await clientOf(filters, { methods: { search: empty, listDrafts: empty } });
+    expect(await answer(nothing, 'search')).toEqual({
+      messages: [],
+      nextPageToken: null,
+      errors: [],
+      filteredAccounts: ['office'],
+    });
+    expect(await answer(nothing, 'list_drafts', { account: 'office' })).toEqual({
+      drafts: [],
+      nextPageToken: null,
+      filteredAccounts: ['office'],
+    });
+  });
+
+  it('names the filtered accounts also when every account fails', async () => {
+    const client = await clientOf(
+      { k1: BROKEN, k2: NONE },
+      { methods: { search: () => Promise.reject(new MailError('filter_broken', 'Broken.')) } },
+    );
+    const result = await client.callTool({ name: 'search', arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(textOf(result))).toMatchObject({ filteredAccounts: ['office'] });
+  });
+
+  it('get_thread passes on how many messages the filter hides', async () => {
+    const client = await clientOf(
+      { k1: rules(ruleFrom('bob')), k2: NONE },
+      {
+        methods: {
+          getThread: () => Promise.resolve({ messages: [], olderOmitted: 0, hiddenByFilter: 3 }),
+        },
+      },
+    );
+    const threadId = encodeThreadId({
+      kind: 'gmail',
+      account: 'k1',
+      gmailThreadId: '1790000000000000001',
+    });
+    expect(await answer(client, 'get_thread', { threadId })).toMatchObject({ hiddenByFilter: 3 });
   });
 });

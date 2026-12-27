@@ -1,7 +1,9 @@
 import * as z from 'zod';
 import { assertLevel, levelAllows } from '../config/levels.js';
+import { filterOf, type AccountFilter } from '../config/snapshot.js';
 import type { AccessLevel, Account } from '../config/types.js';
 import { MailError } from '../errors.js';
+import { describeRule } from '../filter/rule.js';
 import { decodeMessageId, decodeThreadId } from '../ids.js';
 import type { LogTarget } from '../log.js';
 import { assertOwnAccount } from '../mail/ref-checks.js';
@@ -19,6 +21,8 @@ export interface ToolScope {
   builtIn: boolean;
   /** Display name of the endpoint, for the server title; unused when builtIn. */
   name: string;
+  /** Endpoint.filters: what of each account may be seen here, by account key. */
+  filters: ReadonlyMap<string, AccountFilter>;
 }
 
 /** The account of an endpoint that names it in its texts instead of taking a parameter (D53). */
@@ -35,6 +39,33 @@ export function accountSummary(account: Account): string {
   const what = account.description === undefined ? '' : `: ${account.description}`;
   const name = account.name === account.id ? '' : `${account.name}, `;
   return `${account.id} = ${name}${account.address} (${kind}, ${account.level})${what}`;
+}
+
+/**
+ * The owner's filter of an account as the model reads it (D111), or null without one. With two
+ * rules it says that a message has to pass both (D91): the sentences alone would read as either.
+ */
+export function filterText(scope: ToolScope, account: Account): string | null {
+  const filter = filterOf(scope.filters, account.key);
+  switch (filter.kind) {
+    case 'none':
+      return null;
+    case 'broken':
+      return "The owner's filter is broken, so no mail of this account can be read.";
+    case 'rules':
+      return [
+        ...(filter.rules.length > 1 ? ['Two filters apply, and a message has to pass both.'] : []),
+        ...filter.rules.map(describeRule),
+      ].join(' ');
+  }
+}
+
+/**
+ * The ids of those accounts that have a filter (D113). Whether it hid anything from a call is never
+ * told: repeated queries would read the hidden mail out through that.
+ */
+export function filteredAccounts(scope: ToolScope, asked: readonly Account[]): string[] {
+  return asked.filter((a) => filterOf(scope.filters, a.key).kind !== 'none').map((a) => a.id);
 }
 
 /**

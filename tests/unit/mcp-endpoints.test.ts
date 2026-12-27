@@ -12,7 +12,7 @@ import { McpEndpoints } from '../../src/http/mcp-endpoints.js';
 import type { MailProvider } from '../../src/mail/types.js';
 import type { ToolDeps } from '../../src/server.js';
 import type { EndpointRow } from '../../src/store/config-store.js';
-import { accountRow, endpointRow } from './config-row-fixture.js';
+import { accountRow, endpointRow, ruleFrom, storedRule } from './config-row-fixture.js';
 
 // Real handlers; the wrapper only lets a test see which ones were made and what they were told.
 vi.mock(import('@modelcontextprotocol/server'), async (importOriginal) => {
@@ -190,6 +190,19 @@ describe('McpEndpoints', () => {
     const text = await answer.text();
     expect(text).toContain('"title":"MailMCP Office mail"');
     expect(text).toContain('a@example.org');
+  });
+
+  it('tells a new session about a filter change on the same endpoint', async () => {
+    const filtered = (sender: string): Snapshot =>
+      snapshotOf({ ...X, filters: new Map([['a', storedRule(ruleFrom(sender))]]) });
+    const s = setup(snapshotOf(X));
+    const discover = async (): Promise<string> =>
+      (await serveA(s, modern('server/discover'))).text();
+    expect(await discover()).not.toContain('Only part of this mailbox');
+    s.change(filtered('bob'));
+    expect(await discover()).toContain('sender is bob@example.com');
+    s.change(filtered('carol'));
+    expect(await discover()).toContain('sender is carol@example.com');
   });
 
   it('looks at no token and makes nothing for a path without an endpoint', () => {

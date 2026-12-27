@@ -1,4 +1,4 @@
-import type { AccountFilter, Endpoint, Snapshot } from '../config/snapshot.js';
+import { filterOf, type Endpoint, type Snapshot } from '../config/snapshot.js';
 import { MailError } from '../errors.js';
 import type { SearchIndex } from '../filter/index-builder.js';
 import type { ImapPool } from '../imap/pool.js';
@@ -10,10 +10,6 @@ import { draftOwners } from './draft-owners.js';
 import { ImapMailProvider } from './imap-provider.js';
 import { ImapMailWriter } from './imap-writer.js';
 import { visibilityFor } from './visibility.js';
-
-/** Every account has an entry (Endpoint.filters); one without is a bug and must not count as none. */
-const filterOf = (filters: ReadonlyMap<string, AccountFilter>, key: string): AccountFilter =>
-  filters.get(key) ?? { kind: 'broken' };
 
 /**
  * The mail access of an endpoint of a snapshot, with its filters (D96), built on its first use. A

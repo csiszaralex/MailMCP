@@ -156,9 +156,9 @@ function setup(
     return found;
   };
   const connect = async (path: string): Promise<Client> => {
-    const { accounts, slug, name } = endpoint(path);
+    const { accounts, slug, name, filters } = endpoint(path);
     const server = buildMcpServer(
-      { accounts, builtIn: slug === null, name },
+      { accounts, builtIn: slug === null, name, filters },
       depsFor(snapshot, endpoint(path)),
     );
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -274,6 +274,10 @@ const TOOLS: Record<string, ToolCase[]> = {
   forward: [byId('all', { to: ['friend@example.com'] })],
 };
 
+/** How list_accounts words hide(...BANK_MAIL). */
+const BANK_SENTENCE =
+  'All mail is visible except: sender is bank@example.com or recipient is bank@example.com.';
+
 const CASES = (['gmail', 'imap'] as const).flatMap((provider) =>
   Object.entries(TOOLS).flatMap(([tool, cases]) =>
     cases.map((toolCase, i) => ({ provider, tool, i, toolCase })),
@@ -343,7 +347,10 @@ describe('every tool on a filtered account', () => {
       const called = await s.call(tool, args(idOf(mailbox, uid)));
       // Neither the answer nor a mail that was sent shows anything of the hidden one.
       expect(called.text + s.sent.join()).not.toContain(SECRET);
-      expect(called.text).not.toContain('bank@example.com');
+      // list_accounts tells the rule itself (D111), and the address may stand nowhere else.
+      const beyondRule =
+        tool === 'list_accounts' ? called.text.replace(BANK_SENTENCE, '') : called.text;
+      expect(beyondRule).not.toContain('bank@example.com');
       return { ...called, ...s };
     };
 

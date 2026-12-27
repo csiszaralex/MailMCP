@@ -1,3 +1,4 @@
+import type { AccountFilter } from '../../src/config/snapshot.js';
 import type { Account } from '../../src/config/types.js';
 import type { ToolScope } from '../../src/tools/scope.js';
 
@@ -37,7 +38,16 @@ export function accountNamed(id: string, overrides: Partial<Account> = {}): Acco
   });
 }
 
-/** The scope of the endpoint called `name`; without a name, of the built-in /mcp. */
-export function scopeOf(accounts: readonly Account[], name?: string): ToolScope {
-  return { accounts, builtIn: name === undefined, name: name ?? '' };
+/**
+ * The scope of the endpoint called `name`; without a name, of the built-in /mcp. Without `filters`
+ * no account has one.
+ */
+export function scopeOf(
+  accounts: readonly Account[],
+  name?: string,
+  filters: ReadonlyMap<string, AccountFilter> = new Map(
+    accounts.map((a) => [a.key, { kind: 'none' }]),
+  ),
+): ToolScope {
+  return { accounts, builtIn: name === undefined, name: name ?? '', filters };
 }
