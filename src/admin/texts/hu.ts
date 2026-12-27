@@ -207,6 +207,7 @@ export const hu = {
   reach: 'Elérhető fiókok',
   heldNote: (account: string, level: string) =>
     `${article(account)} ${account} fiók felső határa most csak ennyit enged: ${level}. Ha feljebb viszed a határt, ez a beállítás lép életbe.`,
+  chooseLevel: 'Válaszd ki minden fióknál, mit tehet vele ez a végpont.',
   create: 'Végpont létrehozása',
   appliesTo: (clients: readonly string[]) =>
     `Mentés után azonnal érvényes, bejelentkezve: ${list(clients)}.`,

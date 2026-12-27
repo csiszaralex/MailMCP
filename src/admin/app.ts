@@ -8,11 +8,13 @@ import type { CredentialChecker } from '../auth/credentials.js';
 import type { Clock, TokenService } from '../auth/tokens.js';
 import {
   accountRevision,
+  endpointRevision,
   normalizeAccount,
   type FieldError,
   type Registry,
 } from '../config/registry.js';
-import { BUILT_IN_ENDPOINT_KEY } from '../config/snapshot.js';
+import { effectiveLevel } from '../config/levels.js';
+import { BUILT_IN_ENDPOINT_KEY, type Endpoint } from '../config/snapshot.js';
 import type { AccessLevel } from '../config/types.js';
 import { html } from '../html.js';
 import { clientIp } from '../http/client-ip.js';
@@ -44,6 +46,7 @@ import {
 } from './level-changes.js';
 import type { AdminLogger } from './log.js';
 import { accountPage, type AccountView } from './pages/account.js';
+import { endpointPage, readEndpoint, type EndpointView } from './pages/endpoint.js';
 import { layout, type Flash, type PageContext } from './pages/layout.js';
 import { overviewPage } from './pages/overview.js';
 import { errorTexts } from './pages/parts.js';
@@ -305,6 +308,89 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     return c.redirect('/', 303);
   };
 
+  /** A stored endpoint by its key: /mcp is built in, so it has no page. */
+  const storedEndpoint = (key: string): Endpoint | undefined =>
+    registry
+      .current()
+      .endpoints.find((endpoint) => endpoint.key === key && key !== BUILT_IN_ENDPOINT_KEY);
+
+  /** The page of one endpoint, or of a new one with key null, over what is stored now. */
+  const showEndpoint = (
+    c: AdminContext,
+    key: string | null,
+    refused: Partial<EndpointView> = {},
+  ): Response => {
+    const saved = key === null ? undefined : storedEndpoint(key);
+    if (key !== null && saved === undefined) return missing(c);
+    const view: EndpointView = {
+      saved,
+      values: {
+        name: saved?.name ?? '',
+        slug: saved?.slug ?? '',
+        access: saved?.own ?? new Map(),
+      },
+      revision: saved === undefined ? undefined : endpointRevision(saved),
+      snapshot: registry.current(),
+      grants: saved === undefined ? [] : registry.liveGrants(saved.key),
+      now: deps.clock(),
+      ...refused,
+    };
+    return show(c, (ctx) => endpointPage(ctx, view), refused.errors === undefined ? 200 : 422);
+  };
+
+  /** Adds an endpoint (key null) or saves one. */
+  const saveEndpoint = (c: AdminContext, key: string | null): Response => {
+    const { form, session } = c.var;
+    const t = textsOf(c);
+    const saved = key === null ? undefined : storedEndpoint(key);
+    if (key !== null && saved === undefined) return missing(c);
+    const { input, badLevel } = readEndpoint(form, registry.current().accounts, saved);
+    // Undefined would skip the check, so an edit without a revision is one of no known version.
+    const revision = key === null ? undefined : (form.revision ?? '');
+    const refuse = (errors: Record<string, string>, values = input): Response =>
+      showEndpoint(c, key, { values, revision, unsaved: true, errors });
+
+    // Of an outdated form, saveEndpoint writes nothing and says 'stale', which is what counts then.
+    const current = saved === undefined || endpointRevision(saved) === revision;
+    if (badLevel && current) return refuse({ access: t.chooseLevel });
+
+    const result = registry.saveEndpoint(key, input, revision);
+    if (!result.ok) {
+      const { errors } = result;
+      if (errors.key === 'invalid') return missing(c);
+      // Changed meanwhile: the edits are dropped, because saving them again would undo that.
+      if (errors.key !== undefined) {
+        return showEndpoint(c, key, { errors: errorTexts(t, { key: errors.key }) });
+      }
+      const clients = saved === undefined ? [] : signedIn(registry.liveGrants(saved.key));
+      // The read-only field has to show the URL that stays.
+      const values =
+        errors.slug === 'locked' ? { ...input, slug: saved?.slug ?? input.slug } : input;
+      return refuse(errorTexts(t, errors, clients), values);
+    }
+
+    const stored = storedEndpoint(result.value);
+    if (stored === undefined) throw new Error('The saved endpoint is not there.');
+    const action = key === null ? 'endpoint_added' : 'endpoint_saved';
+    if (result.changed.length > 0) logChange(action, stored.key, result.changed);
+    let text = t.tCreated(stored.name);
+    let changed: string[] = [];
+    if (saved !== undefined) {
+      text = t.tEndpointSaved(stored.name, signedIn(registry.liveGrants(stored.key)));
+      if (saved.path !== stored.path) text += ` ${t.tMoved(stored.path)}`;
+      changed = registry
+        .current()
+        .accounts.filter(({ key: account, limit }) => {
+          const level = (endpoint: Endpoint) =>
+            effectiveLevel(limit, endpoint.own.get(account) ?? null);
+          return level(saved) !== level(stored);
+        })
+        .map((account) => `${stored.key}:${account.key}`);
+    }
+    session.flash = { text, changed };
+    return c.redirect('/', 303);
+  };
+
   const showSignIn = (
     c: Context,
     error: SignInError | null,
@@ -426,6 +512,21 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     c.var.session.held.clear();
     c.var.session.flash = { text: textsOf(c).tDeletedAccount(account.name) };
     logChange('account_deleted', key, []);
+    return c.redirect('/', 303);
+  });
+
+  app.get('/endpoints/new', (c) => showEndpoint(c, null));
+  app.post('/endpoints/new', (c) => saveEndpoint(c, null));
+  app.get('/endpoints/:key', (c) => showEndpoint(c, c.req.param('key')));
+  app.post('/endpoints/:key', (c) => saveEndpoint(c, c.req.param('key')));
+  app.post('/endpoints/:key/delete', (c) => {
+    const endpoint = storedEndpoint(c.req.param('key'));
+    if (endpoint === undefined) return missing(c);
+    // Read first: deleting signs them out.
+    const clients = signedIn(registry.liveGrants(endpoint.key));
+    if (!registry.deleteEndpoint(endpoint.key)) return missing(c);
+    c.var.session.flash = { text: textsOf(c).tDeletedEndpoint(endpoint.name, clients) };
+    logChange('endpoint_deleted', endpoint.key, []);
     return c.redirect('/', 303);
   });
 

@@ -190,6 +190,7 @@ export const en: typeof hu = {
   reach: 'Accounts it can reach',
   heldNote: (account, level) =>
     `The limit of ${account} allows only ${level} for now. Raise the limit and this setting takes effect.`,
+  chooseLevel: 'Choose what this endpoint may do with each account.',
   create: 'Create endpoint',
   appliesTo: (clients) => `After saving it applies to ${list(clients)} at once.`,
   nextTitle: 'What happens next?',
