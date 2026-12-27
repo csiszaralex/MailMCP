@@ -3,7 +3,7 @@
 Dátum: 2026-12-26
 Állapot: jóváhagyva 2026-12-26
 
-Kiegészíti a [fő specifikációt](2026-11-22-mailmcp-design.md), a döntések számozása onnan folytatódik. Az 5. fázist teljesen leírja. A 6. fázisból azt rögzíti, ami már eldőlt, az saját tervet kap. A 7. fázisnak saját specifikációja van.
+Kiegészíti a [fő specifikációt](2026-11-22-mailmcp-design.md), a döntések számozása onnan folytatódik. Az 5. fázist teljesen leírja. A 6. és a 7. fázisnak saját specifikációja van.
 
 ## Cél és indok
 
@@ -153,17 +153,9 @@ A fő specifikáció szintjei szerint, ezekkel kiegészítve:
 - **Integráció** (GreenMail): kapcsolat tesztje jó és rossz jelszóval; módosítás a futó szerveren, amelyet a következő hívás már lát; átnevezett fiók régi üzenetazonosítóval.
 - **Böngésző**: a prototípus kattintós próbái kézi átvételként, világos és sötét módban, asztali és mobil szélességen.
 
-## 6. fázis: levélszűrő (előzetes)
+## 6. fázis: levélszűrő
 
-- Szűrő két helyen adható meg: a fiókon (minden végponton, a `/mcp`-n is) és egy végponton belül egy fiókra. Mindkettő érvényes.
-- Két fele van: „csak az látszódjon” és „rejtve maradjon”. Mindkettő és/vagy kifejezés, egy szint csoporttal, legfeljebb 20 feltétellel.
-- Mezők: feladó, címzett/másolat, tárgy, címke vagy mappa (tartalmazza, nem tartalmazza, egyezik, nem egyezik; a `*` bármennyi karakter); melléklet (van, nincs); dátum (régebbi, újabb, napban). A levél szövege nem mező, mert ahhoz minden levelet le kellene tölteni.
-- A feladónál és a címzettnél csak az e-mail-cím számít. A feladó hamisítható, ezért a szűrő azt korlátozza, mit lát az AI, és nem azt bizonyítja, ki írta.
-- A mintát a szerver minden levélen maga ellenőrzi, mert az IMAP keresés nem ismeri a `*`-ot. Minden úton érvényes: keresés, levél, szál, melléklet, piszkozat, válasz, továbbítás, címkézés, kuka, spam, Gmail link.
-- A végpont a saját maga írta piszkozatokat a szűrőtől függetlenül látja, más végpont csak a saját szűrője szerint. Ehhez a szerver feljegyzi, melyik piszkozatot melyik végpont írta.
-- A felület figyelmeztet, ha egy kiválasztott címke már nem létezik, és ha a „rejtve maradjon” fél szinte mindent elrejt.
-- **Nyitott**: ha a „rejtve maradjon” fél egy megszűnt vagy átnevezett címkére hivatkozik, a prototípus csak figyelmeztet, és az addig rejtett levelek láthatóvá válnak. Megfontolandó, hogy a végpont ilyenkor ne érje el a fiókot, amíg a szűrő javítva nincs.
-- **Nyitott**: hogyan tudja meg az AI, hogy a postafióknak csak egy részét látja.
+Saját specifikációja van: [Levélszűrő](2026-12-27-mail-filter-design.md).
 
 ## 7. fázis: Google bejelentkezés
 

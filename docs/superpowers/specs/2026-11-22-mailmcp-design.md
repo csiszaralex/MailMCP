@@ -3,7 +3,7 @@
 Dátum: 2026-11-22
 Állapot: jóváhagyásra vár
 
-Az 5. fázist (admin felület, fiókok az adatbázisban, saját végpontok, jogosultságok) az [admin specifikáció](2026-12-26-admin-design.md) írja le. A D54 és D75 közötti döntések ott vannak. A 7. fázist (Google bejelentkezés) a [Google specifikáció](2026-12-27-google-sign-in-design.md) írja le, a döntései D76-tól számozódnak.
+Az 5. fázist (admin felület, fiókok az adatbázisban, saját végpontok, jogosultságok) az [admin specifikáció](2026-12-26-admin-design.md) írja le. A D54 és D75 közötti döntések ott vannak. A 6. fázist (levélszűrő) a [levélszűrő specifikáció](2026-12-27-mail-filter-design.md) írja le, a döntései D91-től számozódnak. A 7. fázist (Google bejelentkezés) a [Google specifikáció](2026-12-27-google-sign-in-design.md) írja le, a döntései D76-tól számozódnak.
 
 ## Cél
 
@@ -349,7 +349,7 @@ A 2. fázis kézi próbáján mérjük valódi Gmaillel és egy nem Gmail szerve
 ## Feature requestek (nem része az első verziónak)
 
 - **Gmail API adapter** a Gmail fiókokhoz: aláírás kiolvasása, a connectorral azonos címkeazonosítók. Google Cloud projekt és fiókonkénti OAuth hozzájárulás kell hozzá, ahogy a Google bejelentkezéshez.
-- **Levélszűrő**: a 6. fázis, lásd az [admin specifikációt](2026-12-26-admin-design.md).
+- **Levélszűrő**: a 6. fázis, lásd a [levélszűrő specifikációt](2026-12-27-mail-filter-design.md).
 - **XOAUTH2 bejelentkezés IMAP/SMTP-re**: ha egy Workspace admin tiltja az alkalmazásjelszót, vagy a Google szigorít. Gmail típusú fiókoknál elkészült a 7. fázisban, lásd a [Google specifikációt](2026-12-27-google-sign-in-design.md).
 - **Több felhasználó**: felhasználókezelés, felhasználónkénti fiókkészlet.
 - **POP3 adapter**: csak ha egy fióknak tényleg nincs IMAP-ja (lásd D3).
