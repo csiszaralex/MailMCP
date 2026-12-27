@@ -10,7 +10,7 @@ import { TokenService, type Clock } from '../../src/auth/tokens.js';
 import { Registry } from '../../src/config/registry.js';
 import type { Snapshot } from '../../src/config/snapshot.js';
 import type { Account } from '../../src/config/types.js';
-import { createApp } from '../../src/http/app.js';
+import { createApp, type AppOptions } from '../../src/http/app.js';
 import type { HttpErrorRecord } from '../../src/log.js';
 import type { MailProvider } from '../../src/mail/types.js';
 import type { ToolDeps } from '../../src/server.js';
@@ -98,7 +98,7 @@ export interface TestApp {
 export function createTestApp(
   publicUrl: URL = PUBLIC_URL,
   accounts: readonly Account[] = ACCOUNTS,
-  depsFor: (snapshot: Snapshot) => ToolDeps = readOnlyDeps,
+  depsFor: AppOptions['depsFor'] = readOnlyDeps,
 ): TestApp {
   let time = Date.now();
   const clock = (): number => time;

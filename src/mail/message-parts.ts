@@ -132,6 +132,9 @@ export function referenceIds(headers: Buffer | undefined): string[] {
   return references === undefined ? [] : (references.match(/<[^<>\s]+>/g) ?? []);
 }
 
+/** Whether the text is one complete Message-ID, as referenceIds finds them. */
+export const isMessageId = (text: string): boolean => /^<[^<>\s]+>$/.test(text);
+
 /** The thread root for servers without X-GM-THRID: first References entry, else own Message-ID. */
 export function threadRootId(
   headers: Buffer | undefined,

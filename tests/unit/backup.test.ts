@@ -114,7 +114,7 @@ describe('writeBackup', () => {
         INSERT INTO grants VALUES ('grant-${state}', 'client-${state}', 'res', 'scope', 1, 2, NULL);
         INSERT INTO tokens VALUES ('hash-${state}', 'grant-${state}', 'refresh', 900, NULL);
         INSERT INTO login_failures (ip, at) VALUES ('ip-${state}', 1);
-        INSERT INTO own_drafts VALUES ('shop', 'draft-${state}', 'mcp', 1);
+        INSERT INTO own_drafts VALUES ('shop', 'draft-${state}', '<${state}@draft.example>', 'mcp', 1);
       `);
     }
     db.exec(`INSERT INTO totp_steps VALUES (7, ${String(totpAt)})`);

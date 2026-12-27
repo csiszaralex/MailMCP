@@ -93,7 +93,8 @@ ALTER TABLE accounts ADD COLUMN sign_in_needed INTEGER NOT NULL DEFAULT 0
 /**
  * The mail filters (D91) and who wrote a draft (D100). A filter has its own table and not a column
  * of endpoint_access, because it outlives the level (D95). own_drafts names an endpoint without a
- * reference: the built-in /mcp is not in endpoints.
+ * reference: the built-in /mcp is not in endpoints. Its message_id is NULL where the draft's id is
+ * enough to know it by.
  */
 const VERSION_3_TO_4 = `
 ALTER TABLE accounts ADD COLUMN filter TEXT;
@@ -106,6 +107,7 @@ CREATE TABLE endpoint_filters (
 CREATE TABLE own_drafts (
   account_key TEXT NOT NULL REFERENCES accounts (key) ON DELETE CASCADE,
   draft TEXT NOT NULL,
+  message_id TEXT,
   endpoint_key TEXT NOT NULL,
   at INTEGER NOT NULL,
   PRIMARY KEY (account_key, draft)

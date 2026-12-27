@@ -18,6 +18,12 @@ export type MailErrorCode =
   | 'login_required'
   /** The account's access level is too low for this tool. */
   | 'not_permitted'
+  /** The message, conversation or draft exists, but the owner's filter hides it here (D112). */
+  | 'hidden_by_filter'
+  /** The account has a filter, and searching it is not possible yet (D105). */
+  | 'filter_preparing'
+  /** The filter cannot be read or names a label that is gone: no mail until the owner fixes it (D108). */
+  | 'filter_broken'
   /** The mail server lacks a capability the tool needs. */
   | 'unsupported_server'
   /** The SMTP server refused or failed to send the message. */

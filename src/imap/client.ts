@@ -36,6 +36,8 @@ export interface ImapClient {
   readonly mailbox: MailboxObject | false;
   /** Active server capabilities: `true` for toggles (UIDPLUS), a number for valued ones (APPENDLIMIT). */
   readonly capabilities: Map<string, boolean | number>;
+  /** The personal namespace; imapflow puts its prefix before every path that lacks it. */
+  readonly namespace?: { prefix: string } | undefined;
   list(): Promise<ListResponse[]>;
   getMailboxLock(path: string, options?: MailboxLockOptions): Promise<MailboxLockObject>;
   search(query: SearchObject, options: { uid: true }): Promise<number[] | false | undefined>;

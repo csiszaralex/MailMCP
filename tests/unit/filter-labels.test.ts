@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   GMAIL_SYSTEM,
   gmailLabels,
+  knownNames,
   matchesAnyRule,
   missingNames,
+  touchesRules,
 } from '../../src/filter/labels.js';
 import type { Condition, FilterRule } from '../../src/filter/rule.js';
 
@@ -51,7 +53,8 @@ describe('gmailLabels', () => {
     [[], { path: '[Gmail]/Important', specialUse: '\\Important' }, ['IMPORTANT']],
     // imapflow guesses a special use from the name: the label itself must not get lost.
     [[], { path: 'Archive', specialUse: '\\Archive' }, ['Archive']],
-    [[], { path: 'Sent', specialUse: '\\Sent' }, ['SENT', 'Sent']],
+    [[], { path: 'Label', specialUse: '\\Sent' }, ['Label']],
+    [[], { path: 'All', specialUse: '\\All' }, ['All']],
   ])('case %#', (raw, opened, want) => {
     expect(sorted(gmailLabels(new Set(raw), opened))).toEqual(sorted(want));
   });
@@ -94,5 +97,42 @@ describe('matchesAnyRule', () => {
   it('ignores the other fields', () => {
     const other = rule([{ field: 'subject', rel: 'has', value: 'Bank' }]);
     expect(matchesAnyRule([other], 'Bank')).toBe(false);
+  });
+});
+
+describe('knownNames', () => {
+  it('knows the system labels of Gmail by their own name, not by their folder', () => {
+    const paths = ['INBOX', '[Gmail]/Kuka', 'Work'];
+    expect(knownNames(paths, true)).toEqual([...GMAIL_SYSTEM.values(), 'INBOX', 'Work']);
+    expect(knownNames(paths, false)).toEqual(paths);
+  });
+});
+
+describe('touchesRules', () => {
+  const rules = [rule([], [label('is', 'Clients/Bank'), label('has', 'secret')])];
+  const EXISTING = ['Work', 'Notes', 'Notes/My secrets'];
+  it.each<[string, boolean]>([
+    ['Clients/Bank', true],
+    ['Clients', true],
+    ['clients/bank/', true],
+    ['Clients/Bank/2025', true],
+    ['Clients/\u200bBank', true],
+    // A label below it matches.
+    ['Notes', true],
+    ['A secret', true],
+    ['Clients/Banks', false],
+    ['Client', false],
+    ['Work', false],
+    ['Work/New', false],
+  ])('%j: %s', (name, want) => {
+    expect(touchesRules(rules, name, EXISTING, '/')).toBe(want);
+  });
+
+  it('allows a label below one that exists, and refuses the place a pattern starts from', () => {
+    expect(touchesRules([rule([label('is', 'Work')])], 'Work/New', EXISTING, '/')).toBe(false);
+    expect(touchesRules([rule([label('is', 'Clients/*')])], 'Clients', EXISTING, '/')).toBe(true);
+    for (const name of ['Test  mail x', 'Test\u00a0mail x']) {
+      expect(touchesRules([rule([label('is', 'Test mail*')])], name, EXISTING, '/')).toBe(true);
+    }
   });
 });

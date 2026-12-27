@@ -5,6 +5,7 @@ import { MCP_PATH, resourceUrl } from '../src/auth/resources.js';
 import { ImapPool } from '../src/imap/pool.js';
 import { stderrLogger } from '../src/log.js';
 import { mailAccess } from '../src/mail/access.js';
+import { OwnDrafts } from '../src/store/own-drafts.js';
 import {
   connectAs,
   GREENMAIL_PASSWORD,
@@ -13,6 +14,7 @@ import {
   WRITE_MAILBOXES,
 } from '../tests/integration/greenmail-client.js';
 import { accessTokenFor, createTestApp } from '../tests/unit/auth-fixture.js';
+import { openCurrent } from '../tests/unit/store-fixture.js';
 import {
   type Command,
   type Memory,
@@ -41,7 +43,13 @@ const accounts = [account, bob].map((a) => ({
 }));
 // One pool for every account, as in main.ts: one IMAP connection per account.
 const pool = new ImapPool(connectAs(GREENMAIL_PASSWORD));
-const depsFor = mailAccess(pool, plainSmtpSend, stderrLogger);
+const depsFor = mailAccess(
+  pool,
+  plainSmtpSend,
+  stderrLogger,
+  new OwnDrafts(openCurrent(), Date.now),
+  Date.now,
+);
 
 function memory(): Memory {
   const { rss, heapTotal, heapUsed, external, arrayBuffers } = process.memoryUsage();

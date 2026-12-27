@@ -1,17 +1,17 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
-import type { Snapshot } from '../../src/config/snapshot.js';
 import { goneConnectionKeys } from '../../src/config/snapshot.js';
 import type { ImapClient } from '../../src/imap/client.js';
 import { ImapPool } from '../../src/imap/pool.js';
 import { mailAccess } from '../../src/mail/access.js';
 import { ConnectionTester } from '../../src/mail/connection-test.js';
-import type { ToolDeps } from '../../src/server.js';
 import { createAdminTest, formOf, type AdminTest } from '../unit/admin-fixture.js';
 import { accessTokenFor, createTestApp, PUBLIC_URL } from '../unit/auth-fixture.js';
 import { GREENMAIL_PASSWORD, plainConnector, plainLogins } from './greenmail-client.js';
 import { seed, startGreenMail, type GreenMail } from './greenmail.js';
+import { OwnDrafts } from '../../src/store/own-drafts.js';
+import type { AppOptions } from '../../src/http/app.js';
 
 /**
  * The admin interface and the MCP side on one registry, against a mail server: the parts wired as in
@@ -48,13 +48,13 @@ let connections: ImapClient[];
 beforeEach(async () => {
   connections = [];
   // The pool needs the registry's passwords and the app needs the pool: hence the late binding.
-  const late: { depsFor?: (snapshot: Snapshot) => ToolDeps } = {};
+  const late: { depsFor?: AppOptions['depsFor'] } = {};
   const main = createTestApp(
     PUBLIC_URL,
     [{ ...gm.account, key: KEY, connectionKey: KEY, level: 'draft' }],
-    (snapshot) => {
+    (snapshot, endpoint) => {
       if (late.depsFor === undefined) throw new Error('not wired yet');
-      return late.depsFor(snapshot);
+      return late.depsFor(snapshot, endpoint);
     },
   );
   const connect = plainConnector((account) =>
@@ -65,7 +65,13 @@ beforeEach(async () => {
     connections.push(connection);
     return connection;
   });
-  late.depsFor = mailAccess(pool, gm.send, () => undefined);
+  late.depsFor = mailAccess(
+    pool,
+    gm.send,
+    () => undefined,
+    new OwnDrafts(main.db, main.now),
+    main.now,
+  );
   main.registry.onChange((change) => {
     for (const key of goneConnectionKeys(change.previous, change.current)) pool.retire(key);
   });

@@ -99,7 +99,13 @@ const googleTokens = new GoogleTokens({
 });
 const credentialFor = credentialLookup(registry, googleTokens);
 const pool = new ImapPool(tlsConnector(credentialFor, debug));
-const depsFor = mailAccess(pool, tlsSmtpSender(credentialFor, debug), stderrLogger);
+const depsFor = mailAccess(
+  pool,
+  tlsSmtpSender(credentialFor, debug),
+  stderrLogger,
+  ownDrafts,
+  Date.now,
+);
 
 /** The same password and TOTP secret on both surfaces, each with its own limiter (D69). */
 const credentialsFor = (surface: LoginSurface): CredentialChecker =>

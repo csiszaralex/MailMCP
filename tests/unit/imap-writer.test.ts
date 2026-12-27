@@ -27,6 +27,8 @@ import type { MailProvider } from '../../src/mail/types.js';
 import type { SmtpSend } from '../../src/smtp/sender.js';
 import type { Composition, DraftPatch } from '../../src/mail/write-types.js';
 import { accountNamed } from './account-fixture.js';
+import { unfiltered } from '../../src/mail/visibility.js';
+import { noDraftOwners } from './draft-owners-fixture.js';
 
 const ACCOUNT = accountNamed('work', {
   level: 'draft',
@@ -218,6 +220,8 @@ function writer(
     new ImapPool(() => Promise.resolve(fake.client)),
     UNUSED_READER,
     smtp,
+    unfiltered,
+    noDraftOwners,
   );
 }
 

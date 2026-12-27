@@ -5,7 +5,7 @@ import { MailError } from '../errors.js';
 import { encodeMessageId, type MessageRef, type ThreadRef } from '../ids.js';
 import type { ImapClient } from '../imap/client.js';
 import { resolveMailbox } from '../imap/mailboxes.js';
-import { withMailbox } from '../imap/mailbox-lock.js';
+import { withMailbox, type OpenMailbox } from '../imap/mailbox-lock.js';
 import type { ImapPool } from '../imap/pool.js';
 import { gmailSearch, translateQuery } from '../search/query.js';
 import {
@@ -18,7 +18,7 @@ import {
   type TextPart,
 } from './body.js';
 import { assertCurrent, assertOwnAccount, messageGone } from './ref-checks.js';
-import { threadLocation } from './thread-locate.js';
+import { sortedUids, threadLocation, threadMessages } from './thread-locate.js';
 import {
   collectAttachmentParts,
   collectAttachments,
@@ -42,6 +42,7 @@ import type {
   SearchPage,
   ThreadPage,
 } from './types.js';
+import { filterPreparing, type Visibility } from './visibility.js';
 
 export const ATTACHMENT_LIMIT_BYTES = 12 * 1024 * 1024;
 export const THREAD_MESSAGE_LIMIT = 50;
@@ -53,10 +54,15 @@ function attachmentTooLarge(): MailError {
   );
 }
 
+/**
+ * Reads the mail of one account for one endpoint. Every lock in which it reads a message asks
+ * `visibility` first, also when the call has asked in an earlier lock (D97).
+ */
 export class ImapMailProvider implements MailProvider {
   constructor(
     readonly account: Account,
     private readonly pool: ImapPool,
+    private readonly visibility: Visibility,
   ) {}
 
   get #gmail(): boolean {
@@ -66,6 +72,7 @@ export class ImapMailProvider implements MailProvider {
   search(query: string, offset: number, limit: number): Promise<SearchPage> {
     return this.pool.use(this.account, async (client) => {
       const { path, criteria } = await this.#searchTarget(client, query);
+      if (this.visibility.filter.kind !== 'none') return this.#refuseSearch(client, path);
       return this.#page(client, path, criteria, offset, limit);
     });
   }
@@ -81,13 +88,22 @@ export class ImapMailProvider implements MailProvider {
     });
   }
 
+  /** A search finds words in hidden mail too, so until its results can be filtered there is none. */
+  #refuseSearch(client: ImapClient, path: string): Promise<never> {
+    return withMailbox(client, path, { access: 'read', from: 'query' }, async (mailbox) => {
+      await this.visibility.assertMailbox(client, mailbox);
+      throw filterPreparing();
+    });
+  }
+
   // async: a foreign id must reject the returned promise, not throw before one exists.
   async getMessage(ref: MessageRef, format: BodyFormat): Promise<MessageDetail> {
     assertOwnAccount(this.account, ref.account);
     return this.pool.use(this.account, (client) =>
-      withMailbox(client, ref.mailbox, { access: 'read', from: 'id' }, async (uidValidity) => {
-        assertCurrent(ref, uidValidity);
-        const [detail] = await this.#details(client, ref.mailbox, uidValidity, [ref.uid], format);
+      withMailbox(client, ref.mailbox, { access: 'read', from: 'id' }, async (mailbox) => {
+        assertCurrent(ref, mailbox.uidValidity);
+        await this.visibility.assertVisible(client, mailbox, ref.uid);
+        const [detail] = await this.#details(client, mailbox, [ref.uid], format);
         if (detail === undefined) throw messageGone();
         return detail;
       }),
@@ -104,16 +120,25 @@ export class ImapMailProvider implements MailProvider {
       );
     }
     return this.pool.use(this.account, async (client) => {
-      const { path, criteria } = await threadLocation(client, this.account, ref);
-      return withMailbox(client, path, { access: 'read', from: 'id' }, async (uidValidity) => {
-        const all = sortedUids(await client.search(criteria, { uid: true }), 'asc');
-        if (all.length === 0) {
+      const { account, visibility } = this;
+      const { path, criteria } = await threadLocation(client, account, visibility, ref);
+      return withMailbox(client, path, { access: 'read', from: 'id' }, async (mailbox) => {
+        const { visible, hidden } = await threadMessages(
+          client,
+          account,
+          visibility,
+          mailbox,
+          ref,
+          criteria,
+        );
+        if (visible.length === 0) {
           throw new MailError('not_found', 'No messages of this thread were found; search again.');
         }
-        const newest = all.slice(-THREAD_MESSAGE_LIMIT);
+        const newest = visible.slice(-THREAD_MESSAGE_LIMIT);
         return {
-          messages: await this.#details(client, path, uidValidity, newest, format),
-          olderOmitted: all.length - newest.length,
+          messages: await this.#details(client, mailbox, newest, format),
+          olderOmitted: visible.length - newest.length,
+          hiddenByFilter: hidden.length,
         };
       });
     });
@@ -127,13 +152,15 @@ export class ImapMailProvider implements MailProvider {
         { kind: 'special', use: '\\All' },
         this.account.mailboxes,
       );
-      return withMailbox(client, path, { access: 'read', from: 'id' }, async (uidValidity) => {
+      return withMailbox(client, path, { access: 'read', from: 'id' }, async (mailbox) => {
+        await this.visibility.assertMailbox(client, mailbox);
         // imapflow sends emailId as X-GM-MSGID on a server without OBJECTID.
         const [uid] = sortedUids(
           await client.search({ emailId: gmailMessageId }, { uid: true }),
           'asc',
         );
         if (uid === undefined) return null;
+        await this.visibility.assertVisible(client, mailbox, uid);
         const msg = await client.fetchOne(
           String(uid),
           { uid: true, threadId: true },
@@ -141,7 +168,12 @@ export class ImapMailProvider implements MailProvider {
         );
         if (msg === false || msg.threadId === undefined) return null;
         return {
-          ref: { account: this.account.key, mailbox: path, uidValidity, uid },
+          ref: {
+            account: this.account.key,
+            mailbox: mailbox.path,
+            uidValidity: mailbox.uidValidity,
+            uid,
+          },
           gmailThreadId: msg.threadId,
         };
       });
@@ -151,8 +183,9 @@ export class ImapMailProvider implements MailProvider {
   async downloadAttachment(ref: MessageRef, attachmentId: string): Promise<AttachmentContent> {
     assertOwnAccount(this.account, ref.account);
     return this.pool.use(this.account, (client) =>
-      withMailbox(client, ref.mailbox, { access: 'read', from: 'id' }, async (uidValidity) => {
-        assertCurrent(ref, uidValidity);
+      withMailbox(client, ref.mailbox, { access: 'read', from: 'id' }, async (mailbox) => {
+        assertCurrent(ref, mailbox.uidValidity);
+        await this.visibility.assertVisible(client, mailbox, ref.uid);
         const msg = await client.fetchOne(
           String(ref.uid),
           { uid: true, bodyStructure: true },
@@ -212,6 +245,7 @@ export class ImapMailProvider implements MailProvider {
     return { path, criteria: translated.criteria };
   }
 
+  /** One page of what the criteria find, counted after the filter (D103); own drafts are in it. */
   #page(
     client: ImapClient,
     path: string,
@@ -219,12 +253,13 @@ export class ImapMailProvider implements MailProvider {
     offset: number,
     limit: number,
   ): Promise<SearchPage> {
-    return withMailbox(client, path, { access: 'read', from: 'query' }, async (uidValidity) => {
+    return withMailbox(client, path, { access: 'read', from: 'query' }, async (mailbox) => {
+      await this.visibility.assertMailbox(client, mailbox);
       const uids = sortedUids(await client.search(criteria, { uid: true }), 'desc');
-      const slice = uids.slice(offset, offset + limit);
-      const messages =
-        slice.length === 0 ? [] : await this.#summaries(client, path, uidValidity, slice);
-      return { total: uids.length, messages };
+      const { visible } = await this.visibility.check(client, mailbox, uids, { ownDrafts: true });
+      const slice = visible.slice(offset, offset + limit);
+      const messages = slice.length === 0 ? [] : await this.#summaries(client, mailbox, slice);
+      return { total: visible.length, messages };
     });
   }
 
@@ -241,22 +276,20 @@ export class ImapMailProvider implements MailProvider {
 
   async #summaries(
     client: ImapClient,
-    path: string,
-    uidValidity: string,
+    mailbox: OpenMailbox,
     uids: number[],
   ): Promise<MessageSummary[]> {
     const fetched = await client.fetchAll(uids.join(','), this.#summaryQuery(), { uid: true });
     const byUid = new Map(fetched.map((msg) => [msg.uid, msg]));
     return uids.flatMap((uid) => {
       const msg = byUid.get(uid);
-      return msg === undefined ? [] : [this.#summary(path, uidValidity, msg)];
+      return msg === undefined ? [] : [this.#summary(mailbox, msg)];
     });
   }
 
   async #details(
     client: ImapClient,
-    path: string,
-    uidValidity: string,
+    mailbox: OpenMailbox,
     uids: number[],
     format: BodyFormat,
   ): Promise<MessageDetail[]> {
@@ -270,7 +303,7 @@ export class ImapMailProvider implements MailProvider {
       const msg = byUid.get(uid);
       if (msg === undefined) continue;
       details.push({
-        ...this.#summary(path, uidValidity, msg),
+        ...this.#summary(mailbox, msg),
         replyTo: replyToAddresses(msg.envelope ?? {}),
         messageIdHeader: msg.envelope?.messageId ?? null,
         inReplyTo: msg.envelope?.inReplyTo ?? null,
@@ -322,7 +355,7 @@ export class ImapMailProvider implements MailProvider {
     return renderText(parts, format);
   }
 
-  #summary(path: string, uidValidity: string, msg: FetchMessageObject): MessageSummary {
+  #summary({ path, uidValidity }: OpenMailbox, msg: FetchMessageObject): MessageSummary {
     return {
       id: encodeMessageId({ account: this.account.key, mailbox: path, uidValidity, uid: msg.uid }),
       threadId: messageThreadId(this.account, path, msg),
@@ -338,22 +371,4 @@ export class ImapMailProvider implements MailProvider {
       labels: [...(msg.labels ?? [])],
     };
   }
-}
-
-/** imapflow resolves false when the server answers NO or BAD, and undefined without a mailbox. */
-export function sortedUids(found: number[] | false | undefined, order: 'asc' | 'desc'): number[] {
-  if (found === undefined) {
-    // We hold a mailbox lock, so no selected mailbox means the connection went away meanwhile.
-    throw new MailError(
-      'connection_failed',
-      'The connection to the mail server was lost during the search; try again.',
-    );
-  }
-  if (found === false) {
-    throw new MailError(
-      'search_failed',
-      'The mail server rejected this search; try simpler terms.',
-    );
-  }
-  return [...found].sort((a, b) => (order === 'asc' ? a - b : b - a));
 }

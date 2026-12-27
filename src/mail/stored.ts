@@ -12,6 +12,8 @@ export const STORED_MESSAGE_LIMIT_BYTES =
 
 /** A stored message (a draft) parsed back into the fields a new version is built from. */
 export interface StoredMessage {
+  /** X-GM-MSGID on Gmail, which draftKey needs; imapflow fetches it with every message. */
+  emailId: string | undefined;
   to: Address[];
   cc: Address[];
   bcc: Address[];
@@ -45,7 +47,8 @@ function tooLarge(): MailError {
 }
 
 /**
- * Downloads and parses one message of the mailbox the caller has locked. The server's size is
+ * Downloads and parses one message of the mailbox the caller has locked, and has checked against the
+ * filter (Visibility.assertVisible). The server's size is
  * checked before the download, so an oversized message is never fetched.
  */
 export async function readStored(client: ImapClient, ref: MessageRef): Promise<StoredMessage> {
@@ -63,6 +66,7 @@ export async function readStored(client: ImapClient, ref: MessageRef): Promise<S
   const parsed = await simpleParser(full.source, { keepCidLinks: true, skipTextToHtml: true });
   const references = parsed.references ?? [];
   return {
+    emailId: meta.emailId,
     to: addresses(parsed.to),
     cc: addresses(parsed.cc),
     bcc: addresses(parsed.bcc),

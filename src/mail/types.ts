@@ -57,6 +57,8 @@ export interface ThreadPage {
   messages: MessageDetail[];
   /** How many older messages of the thread were left out. */
   olderOmitted: number;
+  /** How many messages of the thread the owner's filter hides here (D98); not in olderOmitted. */
+  hiddenByFilter: number;
 }
 
 export interface SearchPage {

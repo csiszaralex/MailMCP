@@ -10,7 +10,7 @@ function fakeClient(capabilities: string[] = [], missing = false) {
   const client = {
     capabilities: new Map<string, boolean | number>(capabilities.map((c) => [c, true])),
     get mailbox(): MailboxObject {
-      return { uidValidity: 7n } as MailboxObject;
+      return { path: 'INBOX.Opened', uidValidity: 7n, specialUse: '\\Sent' } as MailboxObject;
     },
     getMailboxLock: (path: string, options?: MailboxLockOptions) => {
       locks.push({ path, options });
@@ -54,11 +54,21 @@ describe('withMailbox', () => {
   it('passes the uidValidity and releases the lock even when fn throws', async () => {
     const fake = fakeClient();
     await expect(
-      withMailbox(fake.client, 'INBOX', { access: 'read', from: 'id' }, (v) =>
-        Promise.reject(new Error(`boom ${v}`)),
+      withMailbox(fake.client, 'INBOX', { access: 'read', from: 'id' }, (mailbox) =>
+        Promise.reject(new Error(`boom ${mailbox.uidValidity}`)),
       ),
     ).rejects.toThrow('boom 7');
     expect(fake.released).toBe(1);
+  });
+
+  it('hands over the mailbox by the name it was opened by', async () => {
+    const opened = await withMailbox(
+      fakeClient().client,
+      'Opened',
+      { access: 'read', from: 'id' },
+      (mailbox) => Promise.resolve(mailbox),
+    );
+    expect(opened).toEqual({ path: 'INBOX.Opened', uidValidity: '7', specialUse: '\\Sent' });
   });
 
   it('turns a missing mailbox into mailbox_not_found with a hint matching the source', async () => {

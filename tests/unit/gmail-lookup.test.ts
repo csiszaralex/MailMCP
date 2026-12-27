@@ -12,13 +12,18 @@ interface Holdings {
   threads?: string[];
   messages?: Record<string, string>;
   fails?: boolean;
+  /** The account's filter hides whatever it is asked for. */
+  hides?: boolean;
 }
+
+const HIDDEN = new MailError('hidden_by_filter', 'Hidden.');
 
 /** A Gmail provider that has the given threads, and messages (X-GM-MSGID → X-GM-THRID). */
 function gmail(id: string, holdings: Holdings, calls: string[]): MailProvider {
   const page = (ref: ThreadRef): ThreadPage => ({
     messages: [{ account: id, subject: JSON.stringify(ref) } as MessageDetail],
     olderOmitted: 0,
+    hiddenByFilter: 0,
   });
   return {
     account: accountNamed(id, {
@@ -29,6 +34,7 @@ function gmail(id: string, holdings: Holdings, calls: string[]): MailProvider {
     getThread: (ref: ThreadRef) => {
       calls.push(`${id} getThread`);
       if (holdings.fails === true) return Promise.reject(new Error('connection lost'));
+      if (holdings.hides === true) return Promise.reject(HIDDEN);
       const has = ref.kind === 'gmail' && (holdings.threads ?? []).includes(ref.gmailThreadId);
       return has
         ? Promise.resolve(page(ref))
@@ -37,6 +43,7 @@ function gmail(id: string, holdings: Holdings, calls: string[]): MailProvider {
     findGmailMessage: (gmailMessageId: string) => {
       calls.push(`${id} findGmailMessage`);
       if (holdings.fails === true) return Promise.reject(new Error('connection lost'));
+      if (holdings.hides === true) return Promise.reject(HIDDEN);
       const thread = holdings.messages?.[gmailMessageId];
       const ref: MessageRef = { account: `key-${id}`, mailbox: 'All', uidValidity: '5', uid: 9 };
       return Promise.resolve(thread === undefined ? null : { ref, gmailThreadId: thread });
@@ -173,5 +180,38 @@ describe('gmailMessage', () => {
         'has this message: personal (personal@example.com)',
       ) as string,
     });
+  });
+});
+
+describe('a Gmail link and the filter (D99)', () => {
+  const THREAD_REF = { kind: 'thread', gmailThreadId: THREAD } as const;
+  const MESSAGE_REF = { kind: 'message', gmailMessageId: MESSAGE } as const;
+  const hiding = gmail('hiding', { hides: true }, []);
+  const empty = gmail('empty', {}, []);
+
+  it('takes the visible hit of another account', async () => {
+    const has = gmail('studio', { messages: { [MESSAGE]: THREAD }, threads: [THREAD] }, []);
+    for (const web of [THREAD_REF, MESSAGE_REF]) {
+      const page = await gmailThread([hiding, has], web, 'plain');
+      expect(page.messages[0]?.account).toBe('studio');
+    }
+    expect((await gmailMessage([hiding, has], MESSAGE_REF, 'plain')).account).toBe('studio');
+  });
+
+  it('says it is hidden when no account shows it and one hides it', async () => {
+    for (const providers of [
+      [hiding, empty],
+      [empty, hiding],
+    ]) {
+      await expect(gmailThread(providers, THREAD_REF, 'plain')).rejects.toBe(HIDDEN);
+      await expect(gmailMessage(providers, MESSAGE_REF, 'plain')).rejects.toBe(HIDDEN);
+    }
+  });
+
+  it('still stops at an account that fails', async () => {
+    const failing = gmail('failing', { fails: true }, []);
+    await expect(gmailThread([hiding, failing], THREAD_REF, 'plain')).rejects.toThrow(
+      'connection lost',
+    );
   });
 });
