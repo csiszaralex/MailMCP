@@ -21,6 +21,7 @@ import {
 import { seed, startGreenMail, WRITE_MAILBOXES, type GreenMail } from './greenmail.js';
 import { OwnDrafts } from '../../src/store/own-drafts.js';
 import type { AppOptions } from '../../src/http/app.js';
+import { noIndex } from '../unit/index-fixture.js';
 
 /**
  * Accounts in Google mode against a mail server, wired as in main.ts. GreenMail takes a user's
@@ -80,6 +81,7 @@ beforeEach(() => {
     () => undefined,
     new OwnDrafts(main.db, main.now),
     main.now,
+    noIndex,
   );
 });
 

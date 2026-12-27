@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildSnapshot } from '../../src/config/snapshot.js';
+import { FilterIndex } from '../../src/filter/index-builder.js';
 import type { Condition, FilterRule } from '../../src/filter/rule.js';
 import { decodeMessageId, decodeThreadId, type MessageRef } from '../../src/ids.js';
 import { ImapPool } from '../../src/imap/pool.js';
@@ -30,6 +31,7 @@ const RULE: FilterRule = {
 let gm: GreenMail;
 let pool: ImapPool;
 let db: DatabaseSync;
+let index: FilterIndex;
 let one: { reader: MailProvider; writer: MailWriter };
 let open: { reader: MailProvider; writer: MailWriter };
 
@@ -54,7 +56,9 @@ beforeAll(async () => {
   db = openCurrent();
   new ConfigStore(db).insertAccount(row);
   const owners = new OwnDrafts(db, Date.now);
-  const depsFor = mailAccess(pool, gm.send, () => undefined, owners, Date.now);
+  index = new FilterIndex({ path: ':memory:', pool, clock: Date.now, log: () => undefined });
+  index.sync(snapshot);
+  const depsFor = mailAccess(pool, gm.send, () => undefined, owners, Date.now, index);
   const access = (path: string) => {
     const endpoint = snapshot.byPath.get(path);
     if (endpoint === undefined) throw new Error(`no endpoint ${path}`);
@@ -66,6 +70,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await index.close();
   await pool.closeAll();
   db.close();
   await gm.container.stop();
@@ -103,7 +108,35 @@ describe('a filtered endpoint on GreenMail', () => {
       const { ref } = await find(query);
       await expect(one.reader.getMessage(ref, 'raw'), query).rejects.toMatchObject(HIDDEN_ERROR);
     }
-    await expect(one.reader.search('', 0, 10)).rejects.toMatchObject({ code: 'filter_preparing' });
+  });
+
+  it('searches what the filter shows', async () => {
+    const subjects = async (query: string) => {
+      const page = await one.reader.search(query, 0, 10);
+      expect(page.total).toBe(page.messages.length);
+      return page.messages.map((m) => m.subject);
+    };
+    expect(await subjects('')).toEqual(['Invoice 2026-11']);
+    expect(await subjects('from:bob@example.com')).toEqual(['Invoice 2026-11']);
+    // Carol's mail has it; the answer is the same as for a word that no mail has.
+    const nothing = { total: 0, messages: [] };
+    expect((await open.reader.search('Lunch', 0, 10)).total).toBe(1);
+    expect(await one.reader.search('Lunch', 0, 10)).toEqual(nothing);
+    expect(await one.reader.search('Zanzibar', 0, 10)).toEqual(nothing);
+    expect((await open.reader.search('in:Newsletters', 0, 10)).total).toBe(1);
+    expect(await one.reader.search('in:Newsletters', 0, 10)).toEqual(nothing);
+
+    const mail = (from: string, subject: string) =>
+      Buffer.from([`From: ${from}`, `Subject: ${subject}`, '', 'x', ''].join('\r\n'));
+    const client = await gm.connect(gm.account);
+    try {
+      await client.append('INBOX', mail('dave@example.com', 'New one'));
+      await client.append('INBOX', mail('carol@example.com', 'New two'));
+    } finally {
+      await client.logout();
+    }
+    expect(await subjects('subject:New')).toEqual(['New one']);
+    expect(await subjects('')).toEqual(['New one', 'Invoice 2026-11']);
   });
 
   it('reads and changes only the visible part of a conversation', async () => {

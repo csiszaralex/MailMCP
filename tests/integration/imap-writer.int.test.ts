@@ -15,6 +15,7 @@ import type { Envelope, SmtpSend } from '../../src/smtp/sender.js';
 import { seed, startGreenMail, WRITE_MAILBOXES, type GreenMail } from './greenmail.js';
 import { unfiltered } from '../../src/mail/visibility.js';
 import { noDraftOwners } from '../unit/draft-owners-fixture.js';
+import { noIndex } from '../unit/index-fixture.js';
 
 let gm: GreenMail;
 let pool: ImapPool;
@@ -29,9 +30,9 @@ beforeAll(async () => {
   await seed(gm);
   pool = new ImapPool(gm.connect, 60_000);
   account = { ...gm.account, mailboxes: WRITE_MAILBOXES };
-  reader = new ImapMailProvider(account, pool, unfiltered);
+  reader = new ImapMailProvider(account, pool, unfiltered, noIndex);
   writer = new ImapMailWriter(account, pool, reader, gm.send, unfiltered, noDraftOwners);
-  bobReader = new ImapMailProvider(gm.bob, pool, unfiltered);
+  bobReader = new ImapMailProvider(gm.bob, pool, unfiltered, noIndex);
 });
 
 afterAll(async () => {

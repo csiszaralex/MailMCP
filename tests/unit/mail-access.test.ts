@@ -7,6 +7,7 @@ import { mailAccess } from '../../src/mail/access.js';
 import { accountRow, endpointRow, ruleFrom, storedRule } from './config-row-fixture.js';
 import { FakeMailbox, fakeMail, UID_VALIDITY } from './fake-mailbox.js';
 import { OwnDrafts } from '../../src/store/own-drafts.js';
+import { noIndex } from './index-fixture.js';
 import { openCurrent } from './store-fixture.js';
 
 const snapshotOf = (host: string): Snapshot =>
@@ -38,6 +39,7 @@ function setup(
     () => undefined,
     new OwnDrafts(openCurrent(), Date.now),
     Date.now,
+    noIndex,
   );
   /** The access of the built-in endpoint. */
   const depsOf = (snapshot: Snapshot) => depsFor(snapshot, endpointOf(snapshot, '/mcp'));

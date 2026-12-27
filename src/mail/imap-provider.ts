@@ -2,9 +2,11 @@ import { buffer } from 'node:stream/consumers';
 import type { FetchMessageObject, FetchQueryObject, SearchObject } from 'imapflow';
 import type { Account } from '../config/types.js';
 import { MailError } from '../errors.js';
+import type { SearchIndex } from '../filter/index-builder.js';
+import type { FilterRule } from '../filter/rule.js';
 import { encodeMessageId, type MessageRef, type ThreadRef } from '../ids.js';
 import type { ImapClient } from '../imap/client.js';
-import { resolveMailbox } from '../imap/mailboxes.js';
+import { openedPath, resolveMailbox } from '../imap/mailboxes.js';
 import { withMailbox, type OpenMailbox } from '../imap/mailbox-lock.js';
 import type { ImapPool } from '../imap/pool.js';
 import { gmailSearch, translateQuery } from '../search/query.js';
@@ -42,10 +44,12 @@ import type {
   SearchPage,
   ThreadPage,
 } from './types.js';
-import { filterPreparing, type Visibility } from './visibility.js';
+import type { Visibility } from './visibility.js';
 
 export const ATTACHMENT_LIMIT_BYTES = 12 * 1024 * 1024;
 export const THREAD_MESSAGE_LIMIT = 50;
+/** How long a filtered search waits for its index (D105). */
+const INDEX_WAIT_MS = 5000;
 
 function attachmentTooLarge(): MailError {
   return new MailError(
@@ -63,6 +67,7 @@ export class ImapMailProvider implements MailProvider {
     readonly account: Account,
     private readonly pool: ImapPool,
     private readonly visibility: Visibility,
+    private readonly index: SearchIndex,
   ) {}
 
   get #gmail(): boolean {
@@ -70,11 +75,73 @@ export class ImapMailProvider implements MailProvider {
   }
 
   search(query: string, offset: number, limit: number): Promise<SearchPage> {
+    if (this.visibility.filter.kind !== 'none') return this.#filteredSearch(query, offset, limit);
     return this.pool.use(this.account, async (client) => {
       const { path, criteria } = await this.#searchTarget(client, query);
-      if (this.visibility.filter.kind !== 'none') return this.#refuseSearch(client, path);
       return this.#page(client, path, criteria, offset, limit);
     });
+  }
+
+  /**
+   * As a search without a filter, but only of what the index lets through, so that neither the count
+   * nor the pages tell anything about the rest (D103).
+   */
+  async #filteredSearch(query: string, offset: number, limit: number): Promise<SearchPage> {
+    const { filter } = this.visibility;
+    const rules = filter.kind === 'rules' ? filter.rules : [];
+    const path = await this.pool.use(this.account, async (client) => {
+      const target = await this.#searchTarget(client, query);
+      const opened = openedPath(client, target.path);
+      if (rules.length > 0 && this.index.isReady(this.account, rules, opened)) return opened;
+      // What is wrong with the filter or the folder comes before the wait, and nothing is built then.
+      return withMailbox(client, opened, { access: 'read', from: 'query' }, async (mailbox) => {
+        await this.visibility.assertMailbox(client, mailbox);
+        return mailbox.path;
+      });
+    });
+    // Without a lock, because the build needs it.
+    await this.index.ready(this.account, rules, path, INDEX_WAIT_MS);
+    return this.pool.use(this.account, async (client) => {
+      const { criteria } = await this.#searchTarget(client, query);
+      return withMailbox(client, path, { access: 'read', from: 'query' }, async (mailbox) => {
+        const page =
+          (await this.#filteredPage(client, mailbox, rules, criteria, offset, limit)) ??
+          (await this.#filteredPage(client, mailbox, rules, criteria, offset, limit));
+        if (page !== null) return page;
+        throw new MailError('search_failed', 'The mail changed during the search; try again.');
+      });
+    });
+  }
+
+  /**
+   * null when a message of the page turned out to be hidden. The commands sent depend on what is
+   * visible only: a query that finds hidden mail has to look like one that finds nothing, also by
+   * the time it takes.
+   */
+  async #filteredPage(
+    client: ImapClient,
+    mailbox: OpenMailbox,
+    rules: readonly FilterRule[],
+    criteria: SearchObject,
+    offset: number,
+    limit: number,
+  ): Promise<SearchPage | null> {
+    // Copies, because the folders are listed once for each object: the check has to see a label that
+    // was renamed since the index was asked.
+    const before = { ...mailbox };
+    await this.visibility.assertMailbox(client, before);
+    const allowed = await this.index.allowed(client, this.account, rules, before);
+    const found = sortedUids(await client.search(criteria, { uid: true }), 'desc');
+    const uids = found.filter((uid) => allowed.has(uid));
+    const slice = uids.slice(offset, offset + limit);
+    if (slice.length === 0) return { total: uids.length, messages: [] };
+    const checked = await this.visibility.check(client, { ...mailbox }, slice, {
+      ownDrafts: false,
+    });
+    if (checked.hidden.length > 0) return null;
+    const { visible } = checked;
+    const messages = visible.length === 0 ? [] : await this.#summaries(client, mailbox, visible);
+    return { total: uids.length, messages };
   }
 
   listDrafts(offset: number, limit: number): Promise<SearchPage> {
@@ -85,14 +152,6 @@ export class ImapMailProvider implements MailProvider {
         this.account.mailboxes,
       );
       return this.#page(client, path, { all: true }, offset, limit);
-    });
-  }
-
-  /** A search finds words in hidden mail too, so until its results can be filtered there is none. */
-  #refuseSearch(client: ImapClient, path: string): Promise<never> {
-    return withMailbox(client, path, { access: 'read', from: 'query' }, async (mailbox) => {
-      await this.visibility.assertMailbox(client, mailbox);
-      throw filterPreparing();
     });
   }
 

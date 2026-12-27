@@ -14,6 +14,7 @@ import {
   WRITE_MAILBOXES,
 } from '../tests/integration/greenmail-client.js';
 import { accessTokenFor, createTestApp } from '../tests/unit/auth-fixture.js';
+import { noIndex } from '../tests/unit/index-fixture.js';
 import { openCurrent } from '../tests/unit/store-fixture.js';
 import {
   type Command,
@@ -49,6 +50,7 @@ const depsFor = mailAccess(
   stderrLogger,
   new OwnDrafts(openCurrent(), Date.now),
   Date.now,
+  noIndex,
 );
 
 function memory(): Memory {

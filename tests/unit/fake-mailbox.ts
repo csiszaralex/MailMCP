@@ -18,6 +18,7 @@ export interface FakeMail {
   threadId: string;
   from: string;
   to: string[];
+  cc: string[];
   subject: string;
   body: string;
   messageId: string;
@@ -26,6 +27,8 @@ export interface FakeMail {
   labels: Set<string>;
   receivedAt: Date | undefined;
   hasFile: boolean;
+  /** What the server leaves out of its answer to a FETCH. */
+  omit: (keyof FetchMessageObject)[];
 }
 
 let lastId = 0;
@@ -38,6 +41,7 @@ export function fakeMail(fields: Partial<FakeMail> = {}): FakeMail {
     threadId: `18900000000${n.padStart(4, '0')}`,
     from: 'friend@example.com',
     to: ['a@example.org'],
+    cc: [],
     subject: `Subject ${n}`,
     body: `Body ${n}`,
     messageId: `<mail-${n}@example.com>`,
@@ -45,6 +49,7 @@ export function fakeMail(fields: Partial<FakeMail> = {}): FakeMail {
     labels: new Set(),
     receivedAt: new Date('2026-12-01T10:00:00Z'),
     hasFile: false,
+    omit: [],
     ...fields,
   };
 }
@@ -53,6 +58,36 @@ interface Folder {
   specialUse: string | undefined;
   flags: Set<string>;
   mails: Map<number, FakeMail>;
+  uidValidity: string;
+}
+
+/** Whether the UID is in "7", "3:9" or "3:*", where * is the last one, whatever its number is. */
+function inRange(range: string, uid: number, last: number): boolean {
+  const [from = NaN, to = from] = range.split(':').map((end) => (end === '*' ? last : Number(end)));
+  return uid >= Math.min(from, to) && uid <= Math.max(from, to);
+}
+
+const RAW_FLAGS = new Map([
+  ['in:inbox', '\\Inbox'],
+  ['in:sent', '\\Sent'],
+  ['in:draft', '\\Draft'],
+  ['is:starred', '\\Starred'],
+  ['is:important', '\\Important'],
+  ['is:muted', '\\Muted'],
+]);
+
+/** X-GM-RAW as far as the tests use it: one term, or several with OR between them. */
+function gmailFinds(raw: string, mail: FakeMail): boolean {
+  return raw.split(' OR ').some((term) => {
+    const flag = RAW_FLAGS.get(term);
+    if (flag !== undefined) return mail.labels.has(flag);
+    const name = /^label:"([^"]*)"$/.exec(term)?.[1];
+    // As if Gmail did not tell a space, a slash and a hyphen in a label apart: the harder case.
+    const plain = (label: string) => label.toLowerCase().replace(/[ /]/g, '-');
+    if (name !== undefined) return [...mail.labels].some((label) => plain(label) === plain(name));
+    if (term.startsWith('from:')) return mail.from.includes(term.slice('from:'.length));
+    return `${mail.subject} ${mail.body}`.toLowerCase().split(/\W+/).includes(term.toLowerCase());
+  });
 }
 
 /** A call that hands out content of a mail or changes something. */
@@ -76,6 +111,13 @@ export class FakeMailbox {
   searches = 0;
   /** Runs once, before the next lock is given. */
   beforeLock: (() => void) | undefined;
+  /** Every command in order, without what the server answered. */
+  readonly commands: string[] = [];
+  /** Runs before the server answers a command, which waits for it. */
+  onCommand: ((command: string) => void | Promise<void>) | undefined;
+  /** Whether a second lock waits for the first one, for tests that do several things at once. */
+  waitForLock = false;
+  readonly #waiting: (() => void)[] = [];
   #opened = '';
   #locked = false;
   #lastUid = 100;
@@ -94,6 +136,7 @@ export class FakeMailbox {
       specialUse,
       flags: new Set([...flags, ...(specialUse === undefined ? [] : [specialUse])]),
       mails: new Map(),
+      uidValidity: UID_VALIDITY,
     });
     return this;
   }
@@ -118,6 +161,11 @@ export class FakeMailbox {
     return folder;
   }
 
+  async #command(command: string): Promise<void> {
+    this.commands.push(command);
+    await this.onCommand?.(command);
+  }
+
   #touch(op: string, uids: number[]): void {
     this.touches.push({ op, mailbox: this.#opened, uids });
   }
@@ -136,10 +184,19 @@ export class FakeMailbox {
         (typeof reference === 'string' && mail.references.join(' ').includes(reference))
       );
     };
-    return [...this.#folder(this.#opened).mails].flatMap(([uid, mail]) => {
+    const { mails } = this.#folder(this.#opened);
+    const last = Math.max(...mails.keys());
+    const { uid: range, gmraw, text, from, subject } = query;
+    return [...mails].flatMap(([uid, mail]) => {
+      const holds = (word: string | undefined, ...texts: string[]): boolean =>
+        word !== undefined && texts.some((t) => t.toLowerCase().includes(word.toLowerCase()));
       const hit =
         query.all === true ||
-        query.uid === String(uid) ||
+        (typeof range === 'string' && inRange(range, uid, last)) ||
+        (gmraw !== undefined && gmailFinds(gmraw, mail)) ||
+        holds(text, mail.subject, mail.body, mail.from) ||
+        holds(from, mail.from) ||
+        holds(subject, mail.subject) ||
         (query.threadId !== undefined && query.threadId === mail.threadId) ||
         (query.emailId !== undefined && query.emailId === mail.emailId) ||
         (query.or ?? []).some((part) => has(mail, part.header));
@@ -152,6 +209,7 @@ export class FakeMailbox {
     const envelope: MessageEnvelopeObject = {
       from: [address(mail.from)],
       to: mail.to.map(address),
+      cc: mail.cc.map(address),
       subject: mail.subject,
       messageId: mail.messageId,
     };
@@ -180,7 +238,7 @@ export class FakeMailbox {
       ].join('\r\n'),
     );
     if (query.source !== undefined) this.#touch('source', [uid]);
-    return {
+    const message: FetchMessageObject = {
       seq: uid,
       uid,
       size: source.length,
@@ -209,6 +267,7 @@ export class FakeMailbox {
         : { headers: Buffer.from(`References: ${mail.references.join(' ')}\r\n\r\n`) }),
       ...(query.source === undefined ? {} : { source }),
     };
+    return mail.omit.reduce((rest, field) => ({ ...rest, [field]: undefined }), message);
   }
 
   #client(): ImapClient {
@@ -216,11 +275,19 @@ export class FakeMailbox {
       if (typeof range !== 'string') throw new Error('the mail layer gives UIDs as text');
       return range;
     };
-    const mailsOf = (range: string): [number, FakeMail][] =>
-      range.split(',').flatMap((part) => {
-        const mail = this.#folder(this.#opened).mails.get(Number(part));
-        return mail === undefined ? [] : [[Number(part), mail]];
-      });
+    const mailsOf = (range: string): [number, FakeMail][] => {
+      const { mails } = this.#folder(this.#opened);
+      const parts = range.split(',');
+      // Hundreds of UIDs in one command are common, so they are not compared one by one.
+      if (parts.every((part) => /^\d+$/.test(part))) {
+        return parts.flatMap((part) => {
+          const mail = mails.get(Number(part));
+          return mail === undefined ? [] : [[Number(part), mail]];
+        });
+      }
+      const last = Math.max(...mails.keys());
+      return [...mails].filter(([uid]) => parts.some((part) => inRange(part, uid, last)));
+    };
     const uidsIn = (range: string): number[] => mailsOf(range).map(([uid]) => uid);
     const store =
       (add: boolean) =>
@@ -236,10 +303,10 @@ export class FakeMailbox {
         return Promise.resolve(true);
       };
     const opened = (): MailboxObject => {
-      const { specialUse } = this.#folder(this.#opened);
+      const { specialUse, uidValidity } = this.#folder(this.#opened);
       const mailbox: Partial<MailboxObject> = {
         path: this.#opened,
-        uidValidity: BigInt(UID_VALIDITY),
+        uidValidity: BigInt(uidValidity),
         ...(specialUse === undefined ? {} : { specialUse }),
       };
       return mailbox as MailboxObject;
@@ -248,44 +315,48 @@ export class FakeMailbox {
       usable: true,
       capabilities: new Map(['MOVE', 'UIDPLUS', 'X-GM-EXT-1'].map((name) => [name, true])),
       ...(this.prefix === '' ? {} : { namespace: { prefix: this.prefix } }),
-      list: () => {
+      list: async () => {
         this.lists += 1;
+        await this.#command('LIST');
         const boxes = [...this.folders].map(([path, { specialUse, flags }]) => ({
           path,
           flags,
           delimiter: this.delimiter,
           ...(specialUse === undefined ? {} : { specialUse }),
         }));
-        return Promise.resolve(boxes as Partial<ListResponse>[] as ListResponse[]);
+        return boxes as Partial<ListResponse>[] as ListResponse[];
       },
-      getMailboxLock: (path) => {
+      getMailboxLock: async (path) => {
         // The real one would wait for ever: a lock inside a lock is a deadlock.
-        if (this.#locked) return Promise.reject(new Error('the mailbox lock is already held'));
+        if (this.#locked && !this.waitForLock) throw new Error('the mailbox lock is already held');
+        while (this.#locked) await new Promise<void>((resolve) => this.#waiting.push(resolve));
         const before = this.beforeLock;
         this.beforeLock = undefined;
         before?.();
         const normal = this.#normal(path);
         if (!this.folders.has(normal)) {
-          return Promise.reject(Object.assign(new Error('missing'), { mailboxMissing: true }));
+          throw Object.assign(new Error('missing'), { mailboxMissing: true });
         }
         this.#opened = normal;
         this.#locked = true;
-        return Promise.resolve({
+        this.commands.push(`OPEN ${normal}`);
+        return {
           path,
           release: () => {
             this.#locked = false;
+            this.#waiting.shift()?.();
           },
-        });
+        };
       },
-      search: (query) => {
+      search: async (query) => {
         this.searches += 1;
-        return Promise.resolve(this.#found(query));
+        await this.#command(`SEARCH ${JSON.stringify(query)}`);
+        return this.#found(query);
       },
-      fetchAll: (range, query) => {
+      fetchAll: async (range, query) => {
         this.fetches += 1;
-        return Promise.resolve(
-          mailsOf(range).map(([uid, mail]) => this.#message(uid, mail, query)),
-        );
+        await this.#command(`FETCH ${range} ${Object.keys(query).join(' ')}`);
+        return mailsOf(range).map(([uid, mail]) => this.#message(uid, mail, query));
       },
       fetchOne: (uid, query) => {
         this.fetches += 1;

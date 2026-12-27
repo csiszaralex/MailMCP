@@ -21,11 +21,13 @@ import {
   stderrAuthLogger,
   stderrBackupLogger,
   stderrChangeErrorLogger,
+  stderrFilterLogger,
   stderrGoogleLogger,
   stderrHttpErrorLogger,
   stderrLogger,
   stderrStartupLogger,
 } from './log.js';
+import { FilterIndex, indexPath } from './filter/index-builder.js';
 import { mailAccess } from './mail/access.js';
 import { connectImap, ConnectionTester, verifySmtp } from './mail/connection-test.js';
 import { credentialLookup } from './mail/credentials.js';
@@ -99,12 +101,19 @@ const googleTokens = new GoogleTokens({
 });
 const credentialFor = credentialLookup(registry, googleTokens);
 const pool = new ImapPool(tlsConnector(credentialFor, debug));
+const filterIndex = new FilterIndex({
+  path: indexPath(runtime.dataDir),
+  pool,
+  clock: Date.now,
+  log: stderrFilterLogger,
+});
 const depsFor = mailAccess(
   pool,
   tlsSmtpSender(credentialFor, debug),
   stderrLogger,
   ownDrafts,
   Date.now,
+  filterIndex,
 );
 
 /** The same password and TOTP secret on both surfaces, each with its own limiter (D69). */
@@ -188,6 +197,10 @@ registry.onChange(() => {
   backups.changed();
 });
 backups.start();
+registry.onChange((change) => {
+  filterIndex.sync(change.current);
+});
+filterIndex.sync(registry.current());
 
 const pruneTimer = setInterval(() => {
   store.pruneTokens(Date.now() - PRUNE_AFTER_MS);
@@ -250,7 +263,9 @@ const shutdown = (): void => {
       }),
   );
   clearInterval(pruneTimer);
-  void Promise.all([...httpClosed, pool.closeAll()]).then(() => {
+  // The build stops after its running batch, which still needs the pool.
+  const mailClosed = filterIndex.close().then(() => pool.closeAll());
+  void Promise.all([...httpClosed, mailClosed]).then(() => {
     // Only now: a request that was still open may have changed something.
     backups.stop();
     // The store, the registry and the backup share this one handle.

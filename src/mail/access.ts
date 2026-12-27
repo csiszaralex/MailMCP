@@ -1,5 +1,6 @@
 import type { AccountFilter, Endpoint, Snapshot } from '../config/snapshot.js';
 import { MailError } from '../errors.js';
+import type { SearchIndex } from '../filter/index-builder.js';
 import type { ImapPool } from '../imap/pool.js';
 import type { Logger } from '../log.js';
 import type { ToolDeps } from '../server.js';
@@ -26,6 +27,7 @@ export function mailAccess(
   log: Logger,
   ownDrafts: OwnDrafts,
   clock: () => number,
+  index: SearchIndex,
 ): (snapshot: Snapshot, endpoint: Endpoint) => ToolDeps {
   // Weak, so an old snapshot goes away with the last request that holds it. The endpoints of a
   // snapshot are objects of its own, too.
@@ -43,7 +45,7 @@ export function mailAccess(
           drafts,
           clock,
         });
-        const provider = new ImapMailProvider(account, pool, visibility);
+        const provider = new ImapMailProvider(account, pool, visibility, index);
         const writer = new ImapMailWriter(account, pool, provider, smtp, visibility, drafts);
         return [key, { provider, writer }];
       }),

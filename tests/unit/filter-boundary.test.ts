@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Client, InMemoryTransport, type CallToolResult } from '@modelcontextprotocol/client';
 import { parseJsonText } from '../../src/boundary.js';
 import { buildSnapshot, type Endpoint, type Snapshot } from '../../src/config/snapshot.js';
+import { FilterIndex } from '../../src/filter/index-builder.js';
 import type { Condition, FilterRule } from '../../src/filter/rule.js';
 import { encodeMessageId, encodeThreadId, type MessageRef } from '../../src/ids.js';
 import { ImapPool } from '../../src/imap/pool.js';
@@ -85,9 +86,11 @@ function mailboxFor(provider: Provider): FakeMailbox {
 
 const databases: DatabaseSync[] = [];
 const clients: Client[] = [];
+const indexes: FilterIndex[] = [];
 
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
+  await Promise.all(indexes.splice(0).map((index) => index.close()));
   for (const db of databases.splice(0)) db.close();
 });
 
@@ -138,13 +141,15 @@ function setup(
     duringSend?.();
     return Promise.resolve({ rejected: [] });
   };
-  const depsFor = mailAccess(
-    new ImapPool(() => Promise.resolve(box.client)),
-    smtp,
-    () => undefined,
-    owners,
-    Date.now,
-  );
+  const pool = new ImapPool(() => Promise.resolve(box.client));
+  const index = new FilterIndex({
+    path: ':memory:',
+    pool,
+    clock: Date.now,
+    log: () => undefined,
+  });
+  indexes.push(index);
+  const depsFor = mailAccess(pool, smtp, () => undefined, owners, Date.now, index);
   const endpoint = (path: string): Endpoint => {
     const found = snapshot.byPath.get(path);
     if (found === undefined) throw new Error(`no endpoint ${path}`);
@@ -182,6 +187,11 @@ function setup(
     connect,
     call,
     answer,
+    /** Only a search needs it, and it reads mail in the background. */
+    buildIndex: () => {
+      box.waitForLock = true;
+      index.sync(snapshot);
+    },
     deps: (path = '/mcp/one'): ToolDeps => depsFor(snapshot, endpoint(path)),
     whileSending: (fn: () => void) => {
       duringSend = fn;
@@ -222,8 +232,6 @@ interface ToolCase {
   /** Where the message is that the tool works on; null for a tool that takes no id. */
   folder: keyof (typeof PATHS)['gmail'] | null;
   args: (id: string) => object;
-  /** What the filtered endpoint answers for the visible mail, or without an id. */
-  code?: string;
 }
 const byId = (folder: ToolCase['folder'], more: object = {}): ToolCase => ({
   folder,
@@ -239,7 +247,7 @@ const TOOLS: Record<string, ToolCase[]> = {
   list_accounts: [{ folder: null, args: () => ({}) }],
   list_labels: [{ folder: null, args: () => ({}) }],
   list_drafts: [{ folder: null, args: () => ({}) }],
-  search: [{ folder: null, args: () => ({ query: '' }), code: 'filter_preparing' }],
+  search: [{ folder: null, args: () => ({ query: '' }) }],
   manage_label: [{ folder: null, args: () => ({ action: 'create', name: 'New' }) }],
   get_message: (['metadata', 'plain', 'html', 'raw'] as const).map((format) =>
     byId('all', { format }),
@@ -327,9 +335,10 @@ describe('every tool on a filtered account', () => {
   });
 
   it.each(CASES)('$provider $tool $i', async ({ provider, tool, toolCase }) => {
-    const { folder, args, code } = toolCase;
+    const { folder, args } = toolCase;
     const run = async (uid: number) => {
       const s = setup(provider, { one: hide(...BANK_MAIL) }, twoMailsEach(provider));
+      if (tool === 'search') s.buildIndex();
       const mailbox = PATHS[provider][folder ?? 'all'];
       const called = await s.call(tool, args(idOf(mailbox, uid)));
       // Neither the answer nor a mail that was sent shows anything of the hidden one.
@@ -339,8 +348,7 @@ describe('every tool on a filtered account', () => {
     };
 
     const visible = await run(VISIBLE);
-    if (code === undefined) expect(visible.isError, visible.text).toBe(false);
-    else expect(visible.text).toContain(code);
+    expect(visible.isError, visible.text).toBe(false);
     if (folder === null) return;
 
     const hidden = await run(HIDDEN);

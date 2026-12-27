@@ -126,6 +126,25 @@ export interface GoogleRecord {
 
 export type GoogleLogger = (record: GoogleRecord) => void;
 
+/** The index a filtered search needs (D118). Never a rule, a folder or an address. */
+export type FilterRecord =
+  | {
+      event: 'filter_index_ready';
+      /** Account.key, as in LogRecord. */
+      account: string;
+      /** How many messages were looked through since the build began. */
+      messages: number;
+      durationMs: number;
+    }
+  | {
+      event: 'filter_index_failed';
+      /** null when the index file itself cannot be used, so no account can be searched. */
+      account: string | null;
+      error: ErrorClass;
+    };
+
+export type FilterLogger = (record: FilterRecord) => void;
+
 /** One JSON line per record. Never put mail content, passwords or tokens in a record. */
 function writeLine(
   record:
@@ -137,6 +156,7 @@ function writeLine(
     | ChangeErrorRecord
     | BackupRecord
     | GoogleRecord
+    | FilterRecord
     | AdminLogRecord,
 ): void {
   process.stderr.write(`${JSON.stringify({ time: new Date().toISOString(), ...record })}\n`);
@@ -150,4 +170,5 @@ export const stderrStartupLogger: StartupLogger = writeLine;
 export const stderrChangeErrorLogger: ChangeErrorLogger = writeLine;
 export const stderrBackupLogger: BackupLogger = writeLine;
 export const stderrGoogleLogger: GoogleLogger = writeLine;
+export const stderrFilterLogger: FilterLogger = writeLine;
 export const stderrAdminLogger: AdminLogger = writeLine;
