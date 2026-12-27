@@ -165,6 +165,6 @@ A fő specifikáció szintjei szerint, ezekkel kiegészítve:
 - **Nyitott**: ha a „rejtve maradjon” fél egy megszűnt vagy átnevezett címkére hivatkozik, a prototípus csak figyelmeztet, és az addig rejtett levelek láthatóvá válnak. Megfontolandó, hogy a végpont ilyenkor ne érje el a fiókot, amíg a szűrő javítva nincs.
 - **Nyitott**: hogyan tudja meg az AI, hogy a postafióknak csak egy részét látja.
 
-## 7. fázis: Google bejelentkezés (előzetes)
+## 7. fázis: Google bejelentkezés
 
-IMAP és SMTP XOAUTH2-vel, a teljes `https://mail.google.com/` jogosultsággal, ugyanazon az IMAP rétegen. A nem Google fiókok jelszóval maradnak. A tulajdonos Google Cloud projektje kell hozzá, közzétett állapotban, mert tesztelési módban a refresh token 7 nap után lejár.
+Saját specifikációja van: [Google bejelentkezés](2026-12-27-google-sign-in-design.md). A 6. fázis elé került.
