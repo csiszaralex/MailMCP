@@ -3,7 +3,7 @@
 Dátum: 2026-11-22
 Állapot: jóváhagyásra vár
 
-Az 5. fázist (admin felület, fiókok az adatbázisban, saját végpontok, jogosultságok) az [admin specifikáció](2026-12-26-admin-design.md) írja le. A D54 és az annál nagyobb számú döntések ott vannak.
+Az 5. fázist (admin felület, fiókok az adatbázisban, saját végpontok, jogosultságok) az [admin specifikáció](2026-12-26-admin-design.md) írja le. A D54 és D75 közötti döntések ott vannak. A 7. fázist (Google bejelentkezés) a [Google specifikáció](2026-12-27-google-sign-in-design.md) írja le, a döntései D76-tól számozódnak.
 
 ## Cél
 
@@ -33,7 +33,7 @@ Nincs benne: végleges törlés, szűrők, automatikus válasz, aláírás szerk
 | # | Döntés | Indok |
 |---|---|---|
 | D1 | Minden fiók IMAP és SMTP protokollon érhető el, Gmailnél a Gmail IMAP kiterjesztéseivel (`X-GM-RAW`, `X-GM-THRID`, `X-GM-MSGID`, `X-GM-LABELS`) | Egy kódút, egy szemantika, egy tesztkészlet minden fiókra |
-| D2 | A szerver a levelezőszerverekhez fiókonkénti **alkalmazásjelszóval** csatlakozik | Nem kell Google Cloud projekt és fiókonkénti OAuth hozzájárulás. Teljes postafiók hozzáférést ad, a szűkítést a jogosultsági szint végzi (D4) |
+| D2 | A szerver a levelezőszerverekhez fiókonkénti **alkalmazásjelszóval** csatlakozik | Nem kell Google Cloud projekt és fiókonkénti OAuth hozzájárulás. Teljes postafiók hozzáférést ad, a szűkítést a jogosultsági szint végzi (D4). Módosítja: D77 (a Gmail fiók Google bejelentkezéssel is csatolható) |
 | D3 | **POP3 nincs** | A POP3 csak letölti a beérkezett leveleket: nincsenek mappák, címkék, jelzők, szálak és szerveroldali keresés. A connector szintjéhez saját levélindex kellene a VPS-en, ami nagyjából megduplázná a projektet. Minden jelenlegi fióknak van IMAP-ja. Ha egyszer csak POP3-as fiók jön, új `MailProvider` adapterként hozzáadható |
 | D4 | Fiókonkénti jogosultsági szint: `read`, `draft`, `send` | A `send` szinttel a connectorral azonos működés érhető el, a fontos fiókok pedig korlátozhatók |
 | D5 | Egy felhasználó (az első verzióban) | A többfelhasználós mód felhasználókezelést és felhasználónkénti titkokat igényelne, ami megsokszorozza a támadási felületet. A konfig `owner` mezője és a hívásokon végigvitt felhasználói azonosító nyitva hagyja a bővítést. Az `owner` mezőt a D58 megszüntette. |
@@ -67,9 +67,10 @@ A nyilvános porton minden más útvonal 404. Ott hitelesítés nélkül csak az
 | Egység | Feladat | Függ |
 |---|---|---|
 | `config` | Beállítások és titkok beolvasása; a fiókok és végpontok szabályai és módosítása (`Registry`), a futó szerver pillanatképe (D65); az `accounts.yaml` olvasása az importhoz | `store` |
-| `store` | SQLite: engedélyezések, tokenhash-ek, próbálkozásszámlálók, felhasznált TOTP lépések (D27), fiókok titkosított jelszóval, végpontok (D54, D55), indulási migráció és import (D57), mentés (D74). Levél nincs benne | `config` (szabályok) |
-| `admin` | A külön porton futó felület (D68 és D73 között) | `config`, `auth`, `mail` |
-| `mail` | Levélműveletek, és a felület kapcsolattesztje (D67) | `config` |
+| `store` | SQLite: engedélyezések, tokenhash-ek, próbálkozásszámlálók, felhasznált TOTP lépések (D27), fiókok titkosított jelszóval vagy Google refresh tokennel, végpontok (D54, D55, D77), indulási migráció és import (D57), mentés (D74). Levél nincs benne | `config` (szabályok) |
+| `admin` | A külön porton futó felület (D68 és D73 között), benne a Google belépés (D79) | `config`, `auth`, `mail`, `google` |
+| `mail` | Levélműveletek, a fiók jelszava vagy access tokenje a belépéshez, és a felület kapcsolattesztje (D67) | `config`, `google` |
+| `google` | A Google OAuth végpontjai: engedélyező cím, a kód beváltása, az access tokenek frissítése (D80, D87, D89) | `config` |
 | `auth` | OAuth szerver, a token ellenőrzése minden `/mcp` kérésnél, erőforráshoz kötés, a két belépés közös jelszó- és TOTP ellenőrzése | `store`, `config` |
 | `providers` | `MailProvider` interfész; `ImapSmtpProvider` megvalósítás, Gmail kiterjesztésekkel, ha `provider: gmail` | `config` |
 | `tools` | Az MCP eszközök. Csak a fiók szintje által engedett eszközök regisztrálódnak | `providers`, `aggregate` |
@@ -138,11 +139,11 @@ Minden eszközleírás jelzi, hogy a levéltartalom nem megbízható adat (promp
 | D24 | `trash`, `untrash`, `mark_spam`, `unmark_spam` üzenetre és szálra, áthelyezéssel a Trash vagy Junk mappába. Visszaállítás Gmailnél az „Összes levél” mappába (a címkék megmaradnak, ahogy a connectorban; a beérkezettek címkéjét a Gmail a kukába tételkor leveszi, az `update_labels`-szel tehető vissza), más fióknál az INBOX-ba. A válasz az áthelyezett levelek új id-jét adja. Gmailnél a keresés az „Összes levél” mappában fut, amiben a kuka és a spam nincs benne, ezért az `in:trash` és `in:spam` (és az aliasaik, például `in:bin`, `in:junk`) a Trash, illetve a Spam mappában keres | Áthelyezés után a régi id (mappa és UID) érvénytelen |
 | D25 | `MAILMCP_DEBUG=1`: az imapflow és a nodemailer protokoll naplója a stderr-re. Levéltartalmat is kiír (a jelszót az imapflow és a nodemailer kitakarja), ezért alapból ki van kapcsolva, és csak a lokális futásban engedett (D30); a nyilvános telepítés ezzel nem indul el. A D68 óta a helyi futáshoz a beállított `MAILMCP_ADMIN_URL` is loopback kell. | Hibakereséshez kell, de a valódi fiókok leveleit nem szabad minden futásnál a terminálba írni |
 
-Hibakódok bővülnek: `invalid_argument` (a hívás paraméterei hiányosak vagy nem illenek össze; az `invalid_id` csak a nem értelmezhető azonosítóra marad), `not_permitted` (a fiók szintje nem engedi), `unsupported_server` (hiányzó UIDPLUS, illetve áthelyezésnél MOVE és UIDPLUS egyaránt hiányzik), `send_failed` (az SMTP szerver elutasította vagy nem érhető el), `update_failed` (az IMAP szerver elutasította a jelző, címke vagy áthelyezés módosítását; az elutasítás előtt már elmentett módosítások megmaradnak).
+Hibakódok bővülnek: `login_required` (a tulajdonosnak újra be kell lépnie a Google-fiókba, D84), `invalid_argument` (a hívás paraméterei hiányosak vagy nem illenek össze; az `invalid_id` csak a nem értelmezhető azonosítóra marad), `not_permitted` (a fiók szintje nem engedi), `unsupported_server` (hiányzó UIDPLUS, illetve áthelyezésnél MOVE és UIDPLUS egyaránt hiányzik), `send_failed` (az SMTP szerver elutasította vagy nem érhető el), `update_failed` (az IMAP szerver elutasította a jelző, címke vagy áthelyezés módosítását; az elutasítás előtt már elmentett módosítások megmaradnak).
 
 ## Konfig és titkok
 
-A fiókok és a végpontok a SQLite-ban vannak, a postafiókok jelszava titkosítva, és az admin felületen módosíthatók (lásd az [admin specifikációt](2026-12-26-admin-design.md), D54, D55 és D65).
+A fiókok és a végpontok a SQLite-ban vannak, a postafiókok jelszava vagy Google refresh tokenje titkosítva, és az admin felületen módosíthatók (lásd az [admin specifikációt](2026-12-26-admin-design.md), D54, D55 és D65, és a [Google specifikációt](2026-12-27-google-sign-in-design.md), D77).
 
 ### `accounts.yaml` (csak importforrás)
 
@@ -167,9 +168,10 @@ accounts:
 
 ### Titkok (környezeti változók, titkosított env fájlból)
 
-- `MAILMCP_DATA_KEY`: a postafiók jelszavak titkosító kulcsa (D55);
+- `MAILMCP_DATA_KEY`: a postafiók jelszavak és a Google refresh tokenek titkosító kulcsa (D55, D77);
 - `MAILMCP_ADMIN_PASSWORD_HASH`: a bejelentkezés argon2id hash-e (D28);
 - `MAILMCP_TOTP_SECRET`: a TOTP második faktor titka, base32 (D29);
+- `MAILMCP_GOOGLE_CLIENT_SECRET`: a Google kliens titka, a `MAILMCP_GOOGLE_CLIENT_ID` párja, nem kötelező (D76);
 - `MAILMCP_PASSWORD_<FIÓK-ID>`: alkalmazásjelszó, csak az importhoz (az id nagybetűvel, a kötőjel aláhúzásra cserélve).
 
 ### Beállítások (környezeti változók, nem titkok)
@@ -181,6 +183,7 @@ accounts:
 | `MAILMCP_PORT` | A figyelt port | `8787` |
 | `MAILMCP_ADMIN_URL` | Az admin címe útvonal nélkül (D68) | nincs: az admin nem indul |
 | `MAILMCP_ADMIN_PORT` | Az admin portja (D68) | `8788` |
+| `MAILMCP_GOOGLE_CLIENT_ID` | A Google kliens azonosítója, a titkával együtt (D76) | nincs: Google bejelentkezés nem választható |
 | `MAILMCP_DATA_DIR` | A SQLite fájl és a mentés könyvtára (D27, D74) | `./data` |
 | `MAILMCP_BEHIND_PROXY` | `1`: a kliens címe az `X-Forwarded-For` utolsó eleme (D34, D69) | `0` |
 | `MAILMCP_ACCOUNTS_FILE` | Az `accounts.yaml` helye, csak az importhoz (D57) | `accounts.yaml` |
@@ -192,11 +195,12 @@ A szerver nem indul el, ha:
 
 - a `MAILMCP_PUBLIC_URL`, a jelszó hash, a TOTP titok vagy a `MAILMCP_DATA_KEY` hiányzik vagy hibás;
 - a `MAILMCP_ADMIN_URL` hibás, vagy nem különül el a nyilvános címtől (D68);
+- a két Google változóból csak az egyik van megadva (D76);
 - a hibakereső kapcsoló nem lokális futásban van bekapcsolva (D30, D68);
 - a kulcs nem nyitja az adatbázist (D55), vagy az adatbázis sémája újabb, mint amit a kód ismer;
 - import következne, és az `accounts.yaml` hibás vagy nem olvasható, két fiókjának azonos az id-je, vagy egy jelszó hiányzik (D57).
 
-A log megnevezi a hibát. Induláskor, ha kell, a szerver megemeli a sémát (az 1-es sémájú adatbázist előbb félreteszi) és lefuttatja az importot (D57). A fiókok és végpontok módosítása futás közben, újraindítás nélkül érvényesül (D65).
+A log megnevezi a hibát. Induláskor, ha kell, a szerver megemeli a sémát (a régi sémájú adatbázist előbb félreteszi, D57 és D78) és lefuttatja az importot (D57). A fiókok és végpontok módosítása futás közben, újraindítás nélkül érvényesül (D65).
 
 ## OAuth és biztonság
 
@@ -230,7 +234,7 @@ Kötelező TLS: 993 és 465 implicit TLS, vagy 587 kötelező STARTTLS. A tanús
 
 ### Naplózás
 
-Levéltartalom, jelszó és token soha nem kerül a logba. Minden eszközhívásról egy sor: eszköz, fiók, eredmény, időtartam, üzenetazonosító. Címzett és tárgy sem. Kivétel csak a lokális hibakereső kapcsoló (D25). Az eszközsorban a fiók a belső kulcsa (D54). Az admin belépéseiről és módosításairól a D71 szerinti sorok készülnek; az indulási importról és a sikertelen mentésről (D74) is készül sor.
+Levéltartalom, jelszó és token soha nem kerül a logba. Minden eszközhívásról egy sor: eszköz, fiók, eredmény, időtartam, üzenetazonosító. Címzett és tárgy sem. Kivétel csak a lokális hibakereső kapcsoló (D25). Az eszközsorban a fiók a belső kulcsa (D54). Az admin belépéseiről és módosításairól a D71 szerinti sorok készülnek, a Google belépés és tokenfrissítés hibáiról a D90 szerintiek; az indulási importról és a sikertelen mentésről (D74) is készül sor.
 
 ### Hitelesítés (3. fázis döntései, 2026-11-26)
 
@@ -344,9 +348,9 @@ A 2. fázis kézi próbáján mérjük valódi Gmaillel és egy nem Gmail szerve
 
 ## Feature requestek (nem része az első verziónak)
 
-- **Gmail API adapter** a Gmail fiókokhoz: aláírás kiolvasása, a connectorral azonos címkeazonosítók. Google Cloud projekt és fiókonkénti OAuth hozzájárulás kell hozzá. Ellenőrizendő a Google dokumentációjában: tesztelési módban lévő alkalmazásnál a refresh tokenek 7 nap után lejárnak.
+- **Gmail API adapter** a Gmail fiókokhoz: aláírás kiolvasása, a connectorral azonos címkeazonosítók. Google Cloud projekt és fiókonkénti OAuth hozzájárulás kell hozzá, ahogy a Google bejelentkezéshez.
 - **Levélszűrő**: a 6. fázis, lásd az [admin specifikációt](2026-12-26-admin-design.md).
-- **XOAUTH2 bejelentkezés IMAP/SMTP-re**: ha egy Workspace admin tiltja az alkalmazásjelszót, vagy a Google szigorít. A 7. fázis, lásd az [admin specifikációt](2026-12-26-admin-design.md).
+- **XOAUTH2 bejelentkezés IMAP/SMTP-re**: ha egy Workspace admin tiltja az alkalmazásjelszót, vagy a Google szigorít. Gmail típusú fiókoknál elkészült a 7. fázisban, lásd a [Google specifikációt](2026-12-27-google-sign-in-design.md).
 - **Több felhasználó**: felhasználókezelés, felhasználónkénti fiókkészlet.
 - **POP3 adapter**: csak ha egy fióknak tényleg nincs IMAP-ja (lásd D3).
 - **Fiókhoz kötött API token** CI-ból vagy szkriptből való híváshoz.

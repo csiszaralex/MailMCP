@@ -2,7 +2,7 @@
 
 Távoli MCP szerver, amelyen keresztül a Claude egyszerre több postafiókot kezel: Gmailt, Google Workspace-t és bármilyen IMAP/SMTP fiókot. A képességei a Claude beépített Gmail connectoráét követik (keresés, olvasás, mellékletek, piszkozatok, címkék, kuka, küldés), csak nem egy, hanem tetszőleges számú fiókra.
 
-> **Állapot:** 5. fázis: a fiókok, a végpontok és a jogosultságok a szerver saját admin felületén állíthatók. A 4. fázis (Docker image, reverse proxy) élesben átvéve a claude.ai connectorral és a Claude Code-dal (2026-11-28).
+> **Állapot:** 7. fázis: a Gmail-fiókok alkalmazásjelszó helyett Google-bejelentkezéssel is csatolhatók. A fiókok, a végpontok és a jogosultságok a szerver saját admin felületén állíthatók. A 4. fázis (Docker image, reverse proxy) élesben átvéve a claude.ai connectorral és a Claude Code-dal (2026-11-28).
 
 ## Mire jó
 
@@ -15,7 +15,7 @@ Távoli MCP szerver, amelyen keresztül a Claude egyszerre több postafiókot ke
 
 Az admin felület csak akkor indul el, ha a `MAILMCP_ADMIN_URL` meg van adva. Ugyanazzal a jelszóval és TOTP kóddal lehet belépni, mint a kliensek bejelentkező oldalán. Minden kód egyszer használható, ezért egy másik belépéshez meg kell várni a következőt.
 
-- **Fiók:** megjelenő név, az AI azonosítója, mire való, aláírás, a kapcsolat adatai és az alkalmazásjelszó. A jelszó titkosítva tárolódik, és nem olvasható vissza. Új jelszó mentése előtt a szerver kipróbálja a kapcsolatot, és sikertelen teszt után csak külön gombbal ment.
+- **Fiók:** megjelenő név, az AI azonosítója, mire való, aláírás, a kapcsolat adatai és a [belépés módja](#a-fiókok-belépési-módja).
 - **Végpont:** név, URL, és fiókonként egy szint.
 
 A négy szint:
@@ -30,6 +30,29 @@ A négy szint:
 A fióknak **felső határa** van (Olvasás, Piszkozat vagy Küldés), a végpontnak fiókonként saját beállítása. A kettő közül az alacsonyabb érvényes. A beépített `/mcp` minden fiókot a felső határáig ér el. Az új fiók felső határa alapból Olvasás, és a `/mcp` azonnal eléri, a többi végpont csak akkor, ha hozzáférést adsz neki.
 
 A módosítás újraindítás nélkül, a következő kéréstől érvényes. Az új eszközöket a kliens csak az eszközlista frissítése után látja (a claude.ai-ban a connector menüjének „Refresh tools list” pontja).
+
+### A fiókok belépési módja
+
+Egy fióknak egy belépési módja van:
+
+- **Alkalmazásjelszó:** bármelyik fióknál használható. Titkosítva tárolódik, és nem olvasható vissza. Új jelszó mentése előtt a szerver kipróbálja a kapcsolatot, és sikertelen teszt után csak külön gombbal ment.
+- **Google-bejelentkezés:** a „Gmail” típusú fiókoknál választható, ha a szerveren [be van állítva](#google-bejelentkezés-beállítása). A Google oldalán lépsz be, a jelszavadat a szerver nem látja. A Google-től kapott hozzáférés titkosítva tárolódik, és nem olvasható vissza.
+
+Belépés Google-lel:
+
+1. Az „Új fiók” oldalon vagy egy meglévő fiók oldalán hagyd a típust „Gmail” értéken, a belépés módjánál pedig válaszd a „Google-bejelentkezés” lehetőséget.
+2. Töltsd ki a többi mezőt, és nyomd meg a „Belépés Google-lel” gombot.
+3. A Google oldalán azt a fiókot válaszd, amelyiknek a címét beírtad. Másik fiókkal a szerver nem ment.
+4. A Google figyelmeztet, hogy az appot nem ellenőrizte. Ez a saját appod, amelyet a beállításkor hoztál létre: **Advanced**, majd **Go to** és az app neve. Csak akkor menj tovább, ha a belépést te indítottad a saját szervered felületén.
+5. A levelek elérését hagyd bepipálva.
+
+Visszatérés után a szerver kipróbálja a kapcsolatot, és csak sikeres teszt után ment. A belépésre 10 perced van, utána a beírt adatok elvesznek. Egyszerre csak egy lapon lépj be, különben előfordulhat, hogy mindkettőn újra kell kezdened.
+
+**Újrabelépés.** A Google megszüntetheti a hozzáférést, például jelszóváltás, visszavonás vagy hat hónap használat nélkül. Ilyenkor a fióknál az „Újra be kell lépni” jelzés látszik, és a Claude is ezt a hibát kapja. Nyomd meg a „Belépés újra” gombot a Hozzáférés oldalon vagy a fiók oldalán. A fiók beállításai, a végpontok és a kliensek bejelentkezései megmaradnak.
+
+**Váltás alkalmazásjelszóra.** A fiók oldalán válaszd az „Alkalmazásjelszó” lehetőséget, írj be egy jelszót, és mentsd el.
+
+**Visszavonás.** A fiók törlése és az alkalmazásjelszóra váltás a Google-nél nem vonja vissza a hozzáférést. Ezt a [Google-fiókod kapcsolatainál](https://myaccount.google.com/connections) teheted meg. A visszavonás a Google Cloud projekt minden kliensére szól: ha ugyanazzal a Google-fiókkal egy másik szervereden is beléptél, ott is újra be kell lépned.
 
 ### A „Küldés előtt mindig kérdezzen” korlátja
 
@@ -84,25 +107,40 @@ Node 26.13 vagy újabb kell. fnm-mel a `fnm use` a `.node-version` fájl alapjá
 2. `pnpm install`
 3. `pnpm cli hash-password`: rejtve kétszer bekéri a bejelentkezési jelszót (legalább 12 karakter), és kiírja a hash-t. Ez kerül a `.env` `MAILMCP_ADMIN_PASSWORD_HASH` sorába.
 4. `pnpm cli totp-setup`: az első sor a `MAILMCP_TOTP_SECRET` értéke, a második `otpauth://` sort a Bitwarden vagy egy authenticator app veszi fel.
-5. `pnpm cli data-key`: a kiírt érték a `MAILMCP_DATA_KEY`. A kulcs nélkül a mentett jelszavak és a mentés is használhatatlan, ezért tarts róla másolatot a mentéstől külön.
+5. `pnpm cli data-key`: a kiírt érték a `MAILMCP_DATA_KEY`. A kulcs nélkül a mentett jelszavak, a Google-belépések és a mentés is használhatatlan, ezért tarts róla másolatot a mentéstől külön.
 6. A `.env`-ben vedd ki a megjegyzésjelet a `MAILMCP_ADMIN_URL=http://127.0.0.1:8788` sor elől.
 7. `pnpm dev`. A `.env.example` szerinti `MAILMCP_PUBLIC_URL=http://127.0.0.1:8787` lokálisan jó így.
-8. Nyisd meg a `http://127.0.0.1:8788` címet (pontosan ezt, a `localhost` nem jó), lépj be, és vedd fel a fiókokat.
+8. Nyisd meg a `http://127.0.0.1:8788` címet (pontosan ezt, a `localhost` nem jó), lépj be, és vedd fel a fiókokat. Ha Google-lel is be akarsz lépni, előbb végezd el a [Google-bejelentkezés beállítását](#google-bejelentkezés-beállítása).
 9. Claude Code-ban: `claude mcp add --transport http mail-local http://127.0.0.1:8787/mcp`, vagy egy végponthoz: `.../mcp/<slug>`. Az első híváskor a Claude Code böngészőben nyitja meg a bejelentkező oldalt.
 
-Ha a `data/` könyvtárban már van adatbázis egy korábbi verzióból, az első indítás megemeli a sémáját, a régit pedig `data/mailmcp-v1.sqlite` néven félreteszi. A korábbi verzió a megemelt adatbázissal nem indul el.
+Ha a `data/` könyvtárban már van adatbázis egy korábbi verzióból, az első indítás megemeli a sémáját, a régit pedig félreteszi: az 1-es sémájút `data/mailmcp-v1.sqlite`, a 2-es sémájút `data/mailmcp-v2.sqlite` néven. A korábbi verzió a megemelt adatbázissal nem indul el, csak a félretett fájllal. Ezért a fájlt addig tartsd meg, amíg vissza akarsz tudni állni.
 
 Tesztlevelet csak a saját címed `+mailmcp-<bármi>` alakjára küldj, soha valódi másik címzettnek.
 
 A belépések a felületen láthatók és kijelentkeztethetők. Parancssorból: `pnpm cli tokens list`, illetve `pnpm cli tokens revoke <id>`; utána az a kliens újra bejelentkezést kér. Az adatbázis a `data/` könyvtárban van (`MAILMCP_DATA_DIR`).
 
-`MAILMCP_DEBUG=1` bekapcsolja az IMAP és SMTP protokoll naplóját a stderr-en (a jelszót az imapflow és a nodemailer is kitakarja). A napló a levéltartalmat is kiírja, ezért csak lokális hibakereséshez való: a szerver csak akkor indul el vele, ha a `MAILMCP_PUBLIC_URL`, a `MAILMCP_HOST` és a beállított `MAILMCP_ADMIN_URL` is loopback cím. Az induló sor jelzi, hogy be van kapcsolva. Alapértelmezés: `0`.
+`MAILMCP_DEBUG=1` bekapcsolja az IMAP és SMTP protokoll naplóját a stderr-en (a jelszót és a Google tokent az imapflow és a nodemailer is kitakarja). A napló a levéltartalmat is kiírja, ezért csak lokális hibakereséshez való: a szerver csak akkor indul el vele, ha a `MAILMCP_PUBLIC_URL`, a `MAILMCP_HOST` és a beállított `MAILMCP_ADMIN_URL` is loopback cím. Az induló sor jelzi, hogy be van kapcsolva. Alapértelmezés: `0`.
 
 Fejlesztéshez: `pnpm test` (Docker kell a GreenMail integrációs tesztekhez), `pnpm test:unit` (Docker nélkül), `pnpm format:check`.
 
 ### Fiókok átvétele `accounts.yaml`-ból (nem kötelező)
 
 A korábbi verziók fájlból olvasták a fiókokat. A szerver ezt egyszer, induláskor veszi át: `cp accounts.example.yaml accounts.yaml`, töltsd ki, és írd be a `.env`-be fiókonként az alkalmazásjelszót (a változók nevének szabálya a `.env.example` végén van). Minden fiókhoz egy ugyanolyan nevű végpont is készül. Az átvétel után a fájl nem számít, és nem történik meg, ha már vettél fel fiókot vagy végpontot a felületen. Részletek: [admin specifikáció](docs/superpowers/specs/2026-12-26-admin-design.md), D57.
+
+## Google-bejelentkezés beállítása
+
+Nem kötelező. Nélküle minden fiók alkalmazásjelszóval lép be. Egy saját Google Cloud projekt kell hozzá, és a szerveren beállított `MAILMCP_ADMIN_URL`.
+
+1. A [Google Cloud konzolon](https://console.cloud.google.com/) hozz létre egy projektet, és nyisd meg benne a [Google Auth Platform](https://console.cloud.google.com/auth/overview) oldalát. Add meg az app nevét (például MailMCP) és a kapcsolattartó címet.
+2. Az **Audience** oldalon a felhasználók típusa **External** legyen. Utána tedd közzé az appot a **Publish app** gombbal, hogy az állapota **In production** legyen. „Testing” állapotban a Google 7 nap után megszünteti a belépést, a közzétett appnál nincs ilyen határidő ([Google-leírás](https://developers.google.com/identity/protocols/oauth2#expiration)).
+3. Ellenőrzést (verification) saját használatra nem kell kérned. Nélküle belépéskor megjelenik a „nem ellenőrzött app” figyelmeztetés, és legfeljebb 100 felhasználó léphet be ([Google-leírás](https://support.google.com/cloud/answer/7454865)).
+4. A **Clients** oldalon hozz létre egy **Web application** típusú klienst. Az **Authorized redirect URIs** közé pontosan ezt vedd fel: `<MAILMCP_ADMIN_URL>/google/callback`. Lokálisan ez `http://127.0.0.1:8788/google/callback`. Az admin címnek nem kell az internetről elérhetőnek lennie, mert a böngésződ nyitja meg. A hostnevének viszont nyilvános végződése legyen (például `.com`), a `.lan` végűt a Google nem fogadja el.
+5. A kliens azonosítóját a `MAILMCP_GOOGLE_CLIENT_ID`, a titkát a `MAILMCP_GOOGLE_CLIENT_SECRET` változóba írd. A teljes titkot a Google csak a létrehozáskor mutatja meg. Mindkét változó kell, csak az egyikkel a szerver nem indul el.
+6. Indítsd újra a szervert. A Gmail típusú fiókoknál megjelenik a [Google-bejelentkezés](#a-fiókok-belépési-módja).
+
+Ha nyilvános és lokális szervered is van, mindkettőhöz hozz létre külön klienst ugyanabban a projektben, hogy a lokális gépen ne legyen ott a nyilvános szerver titka.
+
+Ha később másik klienst állítasz be, a Google-fiókok oldalán a „Belépés újra” gombbal újra be kell lépned.
 
 ## Konténer
 
@@ -118,9 +156,9 @@ A CI a main ág pushaiból image-et épít: `ghcr.io/csiszaralex/mailmcp`, `:lat
 
 ## Mentés és visszaállítás
 
-A szerver maga ír mentést a `<MAILMCP_DATA_DIR>/backup/mailmcp.sqlite` fájlba (konténerben `/data/backup/mailmcp.sqlite`): induláskor, naponta, és módosítás után egy percen belül. Benne vannak a fiókok (titkosított jelszóval), a végpontok és a szintek, a bejelentkezések és a tokenek nincsenek benne. Ezt a fájlt vigye el a napi mentés a köteten kívülre, a szervert nem kell hozzá leállítani.
+A szerver maga ír mentést a `<MAILMCP_DATA_DIR>/backup/mailmcp.sqlite` fájlba (konténerben `/data/backup/mailmcp.sqlite`): induláskor, naponta, és módosítás után egy percen belül. Benne vannak a fiókok (a titkosított jelszóval vagy Google-hozzáféréssel), a végpontok és a szintek. A kliensek bejelentkezései és tokenjei nincsenek benne. Ezt a fájlt vigye el a napi mentés a köteten kívülre, a szervert nem kell hozzá leállítani.
 
-**A `MAILMCP_DATA_KEY` nélkül a mentett jelszavak és a mentés is használhatatlan.** A kulcsról a mentéstől elkülönítve tarts másolatot.
+**A `MAILMCP_DATA_KEY` nélkül a mentett jelszavak, a Google-belépések és a mentés is használhatatlan.** A kulcsról a mentéstől elkülönítve tarts másolatot.
 
 Visszaállítás:
 
@@ -134,16 +172,16 @@ Ha a szerver a visszaállítás előtt már elindult egy hiányzó vagy régi (1
 ## Hogyan működik
 
 - Egyetlen Node folyamat Docker konténerben, reverse proxy mögött, Streamable HTTP transzporttal.
-- Minden fiók IMAP-on és SMTP-n érhető el, fiókonkénti alkalmazásjelszóval. Gmailnél a szerver a Gmail saját IMAP kiterjesztéseit használja, ezért a keresés a megszokott Gmail szintaxissal megy (`from:`, `has:attachment`, `newer_than:7d`).
-- A fiókok és a végpontok SQLite adatbázisban vannak, a jelszavak titkosítva.
+- Minden fiók IMAP-on és SMTP-n érhető el, alkalmazásjelszóval vagy Google-bejelentkezéssel (OAuth). Gmailnél a szerver a Gmail saját IMAP kiterjesztéseit használja, ezért a keresés a megszokott Gmail szintaxissal megy (`from:`, `has:attachment`, `newer_than:7d`).
+- A fiókok és a végpontok SQLite adatbázisban vannak, a jelszavak és a Google tokenek titkosítva.
 - A szerver nem tárol és nem indexel levelet.
 - A Claude kliensek OAuth-tal lépnek be (PKCE, Client ID Metadata Document, erőforráshoz kötött tokenek).
 
-A részletek, a döntések indoklásával együtt, a [fő specifikációban](docs/superpowers/specs/2026-11-22-mailmcp-design.md) és az [admin specifikációban](docs/superpowers/specs/2026-12-26-admin-design.md) vannak.
+A részletek, a döntések indoklásával együtt, a [fő specifikációban](docs/superpowers/specs/2026-11-22-mailmcp-design.md), az [admin specifikációban](docs/superpowers/specs/2026-12-26-admin-design.md) és a [Google-bejelentkezés specifikációjában](docs/superpowers/specs/2026-12-27-google-sign-in-design.md) vannak.
 
 ## Amit szándékosan nem tud
 
 - **POP3:** a POP3 csak letölti a beérkezett leveleket, nincsenek benne mappák, címkék, jelzők és szerveroldali keresés. Ezek pótlásához saját levélindex kellene, ami nagyjából megduplázná a projektet. Indoklás: a fő specifikáció D3 döntése.
 - **Végleges törlés:** a levél legfeljebb a kukába kerül, ahogy a Claude Gmail connectorában is.
 
-A tervezett bővítések: levélszűrő (6. fázis) és Google bejelentkezés alkalmazásjelszó helyett (XOAUTH2, 7. fázis). A többi ötlet a fő specifikáció „Feature requestek” fejezetében van.
+A tervezett bővítés a levélszűrő (6. fázis). A többi ötlet a fő specifikáció „Feature requestek” fejezetében van.
