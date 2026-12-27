@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import { OAuthError, OAuthErrorCode, type AuthInfo } from '@modelcontextprotocol/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -8,7 +9,8 @@ import {
   TokenService,
 } from '../../src/auth/tokens.js';
 import type { AuthEventRecord } from '../../src/log.js';
-import { Store } from '../../src/store/store.js';
+import type { Store } from '../../src/store/store.js';
+import { openTestStore } from './store-fixture.js';
 
 const CLIENT_ID = 'https://claude.ai/oauth/claude-code-client-metadata';
 const OTHER_CLIENT_ID = 'https://claude.com/oauth/other-client-metadata';
@@ -16,10 +18,10 @@ const RESOURCE = 'http://127.0.0.1:8787/mcp/work';
 const START = 1_800_000_000_000;
 const IP = '203.0.113.7';
 
-const open: Store[] = [];
+const open: DatabaseSync[] = [];
 
 afterEach(() => {
-  for (const store of open.splice(0)) store.close();
+  for (const db of open.splice(0)) db.close();
 });
 
 function setup(): {
@@ -28,8 +30,8 @@ function setup(): {
   records: AuthEventRecord[];
   setNow: (at: number) => void;
 } {
-  const store = Store.open(':memory:');
-  open.push(store);
+  const { db, store } = openTestStore();
+  open.push(db);
   let now = START;
   const records: AuthEventRecord[] = [];
   const tokens = new TokenService(

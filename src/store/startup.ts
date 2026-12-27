@@ -25,7 +25,7 @@ export interface StartupResult {
   db: DatabaseSync;
   /** How many accounts this start took over from accounts.yaml. */
   imported: number;
-  /** An earlier start did the import and something is still at the file's path. */
+  /** Something is still at the file's path, but it was imported before, or the import is closed. */
   leftoverFile: boolean;
 }
 

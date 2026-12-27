@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -11,7 +11,6 @@ import {
   SCHEMA_VERSION,
   schemaVersion,
 } from '../../src/store/schema.js';
-import { Store } from '../../src/store/store.js';
 import { openVersion1, openVersion2, schemaOf } from './store-fixture.js';
 
 const open: DatabaseSync[] = [];
@@ -123,22 +122,6 @@ describe('schema versions', () => {
       'The database was written by a newer version (schema 3, supported 2).',
     );
   });
-
-  it('Store.open still creates version 1, exactly as before', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'mailmcp-schema-'));
-    try {
-      const path = join(dir, 'mailmcp.sqlite');
-      Store.open(path).close();
-      const db = openRaw(path);
-      try {
-        expect(schemaOf(db)).toEqual(schemaOf(track(openVersion1())));
-      } finally {
-        db.close();
-      }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
 });
 
 describe('inTransaction', () => {
@@ -173,6 +156,13 @@ describe('openRaw', () => {
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('names the path when the file cannot be opened', () => {
+    // A directory where the file should be: SQLite cannot open it, as on a read-only root.
+    const path = join(dir, 'mailmcp.sqlite');
+    mkdirSync(path);
+    expect(() => openRaw(path)).toThrow(`Cannot open the database ${path}: `);
   });
 
   it('creates the directory, sets the pragmas and leaves the schema alone', () => {

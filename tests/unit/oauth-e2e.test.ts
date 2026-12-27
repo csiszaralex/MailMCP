@@ -43,7 +43,7 @@ const clients: Client[] = [];
 
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((c) => c.close()));
-  for (const test of apps.splice(0)) test.store.close();
+  for (const test of apps.splice(0)) test.db.close();
 });
 
 async function listToolNames(test: TestApp, resource: string, token: string): Promise<string[]> {

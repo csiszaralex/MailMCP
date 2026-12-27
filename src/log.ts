@@ -88,9 +88,32 @@ export interface HttpErrorRecord {
 
 export type HttpErrorLogger = (record: HttpErrorRecord) => void;
 
+/** What a start did with the accounts (D57). Counts only, never a name or an address. */
+export type StartupRecord =
+  | { event: 'accounts_imported'; accounts: number }
+  /** accounts.yaml is still there, but it was imported before, or the import is closed. */
+  | { event: 'accounts_file_ignored' }
+  | { event: 'no_accounts' };
+
+export type StartupLogger = (record: StartupRecord) => void;
+
+/** A saved change of the accounts or endpoints whose follow-up work in the running server failed. */
+export interface ChangeErrorRecord {
+  event: 'change_error';
+  error: ErrorClass;
+}
+
+export type ChangeErrorLogger = (record: ChangeErrorRecord) => void;
+
 /** One JSON line per record. Never put mail content, passwords or tokens in a record. */
 function writeLine(
-  record: LogRecord | ConnectionErrorRecord | AuthEventRecord | HttpErrorRecord,
+  record:
+    | LogRecord
+    | ConnectionErrorRecord
+    | AuthEventRecord
+    | HttpErrorRecord
+    | StartupRecord
+    | ChangeErrorRecord,
 ): void {
   process.stderr.write(`${JSON.stringify({ time: new Date().toISOString(), ...record })}\n`);
 }
@@ -99,3 +122,5 @@ export const stderrLogger: Logger = writeLine;
 export const stderrConnectionLogger: ConnectionLogger = writeLine;
 export const stderrAuthLogger: AuthLogger = writeLine;
 export const stderrHttpErrorLogger: HttpErrorLogger = writeLine;
+export const stderrStartupLogger: StartupLogger = writeLine;
+export const stderrChangeErrorLogger: ChangeErrorLogger = writeLine;

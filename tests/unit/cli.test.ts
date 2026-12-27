@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parsePasswordHash, verifyPassword } from '../../src/auth/password.js';
 import { runCli, type CliIo } from '../../src/cli.js';
 import { parseDataKey } from '../../src/config/runtime.js';
+import { openFile } from '../../src/store/schema.js';
 import { DATA_KEY_BYTES } from '../../src/store/secret-box.js';
 import { Store, storePath } from '../../src/store/store.js';
 import { openVersion1, openVersion2, schemaOf } from './store-fixture.js';
@@ -66,12 +67,14 @@ function harness(answers: string[], isTty = true): Harness {
 
 /** Creates the database the server would have created, with no grant in it. */
 function seedEmpty(): void {
-  Store.open(storePath(dir)).close();
+  openVersion2(storePath(dir)).close();
 }
 
+/** Into the database seedEmpty made. */
 function seedGrant(id: string, revokedAt: number | null = null): void {
-  const store = Store.open(storePath(dir));
+  const db = openFile(storePath(dir));
   try {
+    const store = new Store(db);
     store.insertGrant({
       id,
       clientId: 'https://claude.ai/oauth/client.json',
@@ -82,7 +85,7 @@ function seedGrant(id: string, revokedAt: number | null = null): void {
     });
     if (revokedAt !== null) store.revokeGrant(id, revokedAt);
   } finally {
-    store.close();
+    db.close();
   }
 }
 
@@ -169,6 +172,7 @@ describe('tokens list', () => {
   });
 
   it('prints one line per grant with the full client_id, resource, ISO times and state', async () => {
+    seedEmpty();
     seedGrant('grant-active');
     seedGrant('grant-revoked', NOW);
     const h = harness([]);
@@ -285,6 +289,7 @@ describe('tokens and the schema version', () => {
 
 describe('tokens revoke', () => {
   it('revokes once with 0, then reports the repeat with 1', async () => {
+    seedEmpty();
     seedGrant('grant-1');
     const first = harness([]);
     expect(await runCli(['tokens', 'revoke', 'grant-1'], first.io)).toBe(0);

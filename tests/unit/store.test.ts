@@ -1,7 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Store, type GrantRow } from '../../src/store/store.js';
 import { openTestStore, openVersion1 } from './store-fixture.js';
@@ -17,16 +14,16 @@ const GRANT: Omit<GrantRow, 'revokedAt'> = {
   lastUsedAt: 1_000,
 };
 
-const open: Store[] = [];
+const open: DatabaseSync[] = [];
 
 function memory(): Store {
-  const store = Store.open(':memory:');
-  open.push(store);
+  const { db, store } = openTestStore();
+  open.push(db);
   return store;
 }
 
 afterEach(() => {
-  for (const store of open.splice(0)) store.close();
+  for (const db of open.splice(0)) db.close();
 });
 
 describe('Store grants', () => {
@@ -274,56 +271,5 @@ describe('Store and the schema versions', () => {
     } finally {
       db.close();
     }
-  });
-});
-
-describe('Store file', () => {
-  let dir: string | undefined;
-
-  afterEach(() => {
-    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
-    dir = undefined;
-  });
-
-  it('keeps the grants across reopening and creates the parent directory', () => {
-    dir = mkdtempSync(join(tmpdir(), 'mailmcp-store-'));
-    const path = join(dir, 'nested', 'mailmcp.sqlite');
-    const first = Store.open(path);
-    first.insertGrant(GRANT);
-    first.close();
-
-    const second = Store.open(path);
-    try {
-      expect(second.listGrants()).toEqual([{ ...GRANT, revokedAt: null }]);
-      second.insertGrant({ ...GRANT, id: 'grant-b' });
-      expect(second.listGrants()).toHaveLength(2);
-    } finally {
-      second.close();
-    }
-
-    const raw = new DatabaseSync(path);
-    try {
-      expect(raw.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
-      expect(raw.prepare('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
-    } finally {
-      raw.close();
-    }
-  });
-
-  it('refuses a database written by a newer version', () => {
-    dir = mkdtempSync(join(tmpdir(), 'mailmcp-store-'));
-    const path = join(dir, 'mailmcp.sqlite');
-    const db = new DatabaseSync(path);
-    db.exec('PRAGMA user_version = 2');
-    db.close();
-    expect(() => Store.open(path)).toThrow(/newer version/);
-  });
-
-  it('names the path when the file cannot be opened', () => {
-    // A directory where the file should be: SQLite cannot open it, as on a read-only root.
-    dir = mkdtempSync(join(tmpdir(), 'mailmcp-store-'));
-    const path = join(dir, 'mailmcp.sqlite');
-    mkdirSync(path);
-    expect(() => Store.open(path)).toThrow(`Cannot open the database ${path}: `);
   });
 });

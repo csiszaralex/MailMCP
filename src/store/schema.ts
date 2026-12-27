@@ -119,22 +119,16 @@ export function openRaw(path: string): DatabaseSync {
   }
 }
 
-/** 0 for a database without a schema. Throws if the version is newer than `supported`. */
-export function schemaVersion(db: DatabaseSync, supported = SCHEMA_VERSION): number {
+/** 0 for a database without a schema. Throws if the version is newer than SCHEMA_VERSION. */
+export function schemaVersion(db: DatabaseSync): number {
   const row = db.prepare('PRAGMA user_version').get();
   const version = row === undefined ? 0 : int(row, 'user_version');
-  if (version > supported) {
+  if (version > SCHEMA_VERSION) {
     throw new Error(
-      `The database was written by a newer version (schema ${String(version)}, supported ${String(supported)}).`,
+      `The database was written by a newer version (schema ${String(version)}, supported ${String(SCHEMA_VERSION)}).`,
     );
   }
   return version;
-}
-
-/** Empty database to version 1, which Store.open still uses. Call it inside a transaction. */
-export function createVersion1(db: DatabaseSync): void {
-  db.exec(VERSION_1);
-  db.exec('PRAGMA user_version = 1');
 }
 
 /** Version 1 to 2. Call it inside a transaction: on its own a failure would leave half of it. */
@@ -148,7 +142,7 @@ export function migrateFrom1(db: DatabaseSync): void {
  * database did, so the two cannot differ, not even in column order.
  */
 export function createSchema(db: DatabaseSync): void {
-  createVersion1(db);
+  db.exec(VERSION_1);
   migrateFrom1(db);
 }
 
