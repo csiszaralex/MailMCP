@@ -13,6 +13,7 @@ import { ImapPool } from './imap/pool.js';
 import {
   errorClass,
   stderrAuthLogger,
+  stderrBackupLogger,
   stderrChangeErrorLogger,
   stderrHttpErrorLogger,
   stderrLogger,
@@ -20,6 +21,7 @@ import {
 } from './log.js';
 import { mailAccess } from './mail/access.js';
 import { tlsSmtpSender } from './smtp/sender.js';
+import { backupPath, BackupSchedule, writeBackup } from './store/backup.js';
 import { SecretBox } from './store/secret-box.js';
 import { openDatabase } from './store/startup.js';
 import { Store } from './store/store.js';
@@ -105,6 +107,21 @@ registry.onChange((change) => {
   snapshotChanged();
 });
 
+const backupFile = backupPath(runtime.dataDir);
+const backups = new BackupSchedule({
+  write: () => {
+    writeBackup(db, backupFile);
+  },
+  logError: (err) => {
+    stderrBackupLogger({ event: 'backup_failed', error: errorClass(err) });
+  },
+});
+// A listener of its own, so a failure of the one above cannot skip it.
+registry.onChange(() => {
+  backups.changed();
+});
+backups.start();
+
 const pruneTimer = setInterval(() => {
   store.pruneTokens(Date.now() - PRUNE_AFTER_MS);
 }, PRUNE_INTERVAL_MS);
@@ -126,7 +143,11 @@ let stopping = false;
 const shutdown = (): void => {
   if (stopping) return;
   stopping = true;
-  setTimeout(() => process.exit(1), SHUTDOWN_GRACE_MS).unref();
+  setTimeout(() => {
+    // A request that hangs must not cost the backup of the last change.
+    backups.stop();
+    process.exit(1);
+  }, SHUTDOWN_GRACE_MS).unref();
   const httpClosed = new Promise<void>((resolve) => {
     server.close(() => {
       resolve();
@@ -134,7 +155,9 @@ const shutdown = (): void => {
   });
   clearInterval(pruneTimer);
   void Promise.all([httpClosed, pool.closeAll()]).then(() => {
-    // The store and the registry share this one handle.
+    // Only now: a request that was still open may have changed something.
+    backups.stop();
+    // The store, the registry and the backup share this one handle.
     db.close();
     process.exit(0);
   });

@@ -105,6 +105,14 @@ export interface ChangeErrorRecord {
 
 export type ChangeErrorLogger = (record: ChangeErrorRecord) => void;
 
+/** A backup that could not be written (D74). The message and the path stay out of the log. */
+export interface BackupRecord {
+  event: 'backup_failed';
+  error: ErrorClass;
+}
+
+export type BackupLogger = (record: BackupRecord) => void;
+
 /** One JSON line per record. Never put mail content, passwords or tokens in a record. */
 function writeLine(
   record:
@@ -113,7 +121,8 @@ function writeLine(
     | AuthEventRecord
     | HttpErrorRecord
     | StartupRecord
-    | ChangeErrorRecord,
+    | ChangeErrorRecord
+    | BackupRecord,
 ): void {
   process.stderr.write(`${JSON.stringify({ time: new Date().toISOString(), ...record })}\n`);
 }
@@ -124,3 +133,4 @@ export const stderrAuthLogger: AuthLogger = writeLine;
 export const stderrHttpErrorLogger: HttpErrorLogger = writeLine;
 export const stderrStartupLogger: StartupLogger = writeLine;
 export const stderrChangeErrorLogger: ChangeErrorLogger = writeLine;
+export const stderrBackupLogger: BackupLogger = writeLine;
