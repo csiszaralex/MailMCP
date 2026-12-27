@@ -46,6 +46,8 @@ export function loadConfig(
   for (const entry of parsed.data.accounts) {
     if (seen.has(entry.id)) problems.push(`duplicate account id "${entry.id}"`);
     seen.add(entry.id);
+    // The id becomes the account's key, and the admin has its form for a new account at that path.
+    if (entry.id === 'new') problems.push('account id "new" is reserved, choose another one');
 
     const envName = passwordEnvName(entry.id);
     const password = env[envName];
