@@ -91,7 +91,7 @@ async function removeFiles(paths: readonly string[]): Promise<void> {
   for (const path of paths) await rm(path, { force: true });
 }
 
-const sideFilesOf = (path: string): string[] => SIDE_FILES.map((suffix) => path + suffix);
+export const sideFilesOf = (path: string): string[] => SIDE_FILES.map((suffix) => path + suffix);
 
 /** Waits until the content of a file, or the names in a directory, are on the disk. */
 async function sync(path: string, flags: string): Promise<void> {

@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hashPassword } from '../../src/auth/password.js';
+import { backupPath } from '../../src/store/backup.js';
 import { ConfigStore } from '../../src/store/config-store.js';
-import { inTransaction } from '../../src/store/schema.js';
+import { inTransaction, openFile } from '../../src/store/schema.js';
 import { newDataKey, SecretBox } from '../../src/store/secret-box.js';
 import { openDatabase } from '../../src/store/startup.js';
 import { storePath } from '../../src/store/store.js';
@@ -166,6 +167,11 @@ describe('main', () => {
     expect(await first.status('/mcp/x')).toBe(404);
     // Whole lines, so nothing about the account can be in them.
     expect(first.log()).toEqual(['{"event":"accounts_imported","accounts":1}', listening(1)]);
+    // Also proves that the backup of the start did not fail: the log above has no line about it.
+    const copy = openFile(backupPath(dataDir));
+    const backedUp = new ConfigStore(copy).accounts().map((account) => account.key);
+    copy.close();
+    expect(backedUp).toEqual(['a']);
     await first.stop();
 
     rmSync(accountsFile);
