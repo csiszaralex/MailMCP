@@ -13,8 +13,10 @@ export interface TestRecord {
 export interface AccountRow extends Omit<Account, 'connectionKey' | 'level'> {
   /** The highest level any endpoint can give (D60). */
   limit: AccessLevel;
-  /** The mailbox password as SecretBox sealed it. */
-  sealedPassword: Uint8Array;
+  /** The app password or the Google refresh token, as `auth` says, sealed by SecretBox. */
+  sealedSecret: Uint8Array;
+  /** Google refused the refresh token, so the owner has to sign in again (D83). */
+  signInNeeded: boolean;
   test: TestRecord | null;
 }
 
@@ -59,9 +61,12 @@ function toAccount(row: Row): AccountRow {
     address: text(row, 'address'),
     username: text(row, 'username'),
     provider: oneOf(row, 'provider', ['gmail', 'imap']),
+    auth: oneOf(row, 'auth', ['password', 'google']),
     imap: { host: text(row, 'imap_host'), port: int(row, 'imap_port') },
     smtp: { host: text(row, 'smtp_host'), port: int(row, 'smtp_port') },
-    sealedPassword: blob(row, 'password'),
+    // The column kept its name when it began to hold tokens too.
+    sealedSecret: blob(row, 'password'),
+    signInNeeded: int(row, 'sign_in_needed') === 1,
     description: textOrNull(row, 'description') ?? undefined,
     signature: textOrNull(row, 'signature') ?? undefined,
     mailboxes: mailboxes(row),
@@ -84,7 +89,9 @@ function accountValues(row: AccountRow): Record<string, SQLInputValue> {
     imap_port: row.imap.port,
     smtp_host: row.smtp.host,
     smtp_port: row.smtp.port,
-    password: row.sealedPassword,
+    password: row.sealedSecret,
+    auth: row.auth,
+    sign_in_needed: row.signInNeeded ? 1 : 0,
     description: row.description ?? null,
     signature: row.signature ?? null,
     mailboxes: JSON.stringify(row.mailboxes),
@@ -95,12 +102,19 @@ function accountValues(row: AccountRow): Record<string, SQLInputValue> {
   };
 }
 
+/** Works from schema version 2 on, so a start can read a setting before it raises the version. */
+export function readSetting(db: DatabaseSync, name: SettingName): Uint8Array | undefined {
+  const row = db.prepare('SELECT value FROM settings WHERE name = ?').get(name);
+  return row === undefined ? undefined : blob(row, 'value');
+}
+
 /**
- * The accounts, the endpoints and the settings of a version 2 database. It opens no transaction:
- * endpoints(), insertEndpoint() and updateEndpoint() run several statements, so call them inside
- * one (inTransaction). Lists are in the order the rows were added.
+ * The accounts, the endpoints and the settings of a database of the newest schema version. It opens
+ * no transaction: endpoints(), insertEndpoint() and updateEndpoint() run several statements, so call
+ * them inside one (inTransaction). Lists are in the order the rows were added.
  */
 export class ConfigStore {
+  private readonly db: DatabaseSync;
   private readonly accountsStmt: StatementSync;
   private readonly insertAccountStmt: StatementSync;
   private readonly updateAccountStmt: StatementSync;
@@ -113,20 +127,21 @@ export class ConfigStore {
   private readonly setAccessStmt: StatementSync;
   private readonly deleteAccessStmt: StatementSync;
   private readonly clearAccessStmt: StatementSync;
-  private readonly settingStmt: StatementSync;
   private readonly setSettingStmt: StatementSync;
 
   constructor(db: DatabaseSync) {
+    this.db = db;
     this.accountsStmt = db.prepare('SELECT * FROM accounts ORDER BY position');
     // One more than the highest position, not the row count: after a deletion that may be in use.
     this.insertAccountStmt = db.prepare(
       `INSERT INTO accounts (key, position, id, name, address, username, provider,
          imap_host, imap_port, smtp_host, smtp_port, password, description, signature,
-         mailboxes, limit_level, ask_before_send, test_result, tested_at)
+         mailboxes, limit_level, ask_before_send, test_result, tested_at,
+         auth, sign_in_needed)
        VALUES (:key, (SELECT COALESCE(MAX(position), 0) + 1 FROM accounts), :id, :name, :address,
          :username, :provider, :imap_host, :imap_port, :smtp_host, :smtp_port, :password,
          :description, :signature, :mailboxes, :limit_level, :ask_before_send, :test_result,
-         :tested_at)`,
+         :tested_at, :auth, :sign_in_needed)`,
     );
     this.updateAccountStmt = db.prepare(
       `UPDATE accounts SET id = :id, name = :name, address = :address, username = :username,
@@ -134,7 +149,8 @@ export class ConfigStore {
          smtp_host = :smtp_host, smtp_port = :smtp_port, password = :password,
          description = :description, signature = :signature, mailboxes = :mailboxes,
          limit_level = :limit_level, ask_before_send = :ask_before_send,
-         test_result = :test_result, tested_at = :tested_at
+         test_result = :test_result, tested_at = :tested_at, auth = :auth,
+         sign_in_needed = :sign_in_needed
        WHERE key = :key`,
     );
     this.deleteAccountStmt = db.prepare('DELETE FROM accounts WHERE key = ?');
@@ -156,7 +172,6 @@ export class ConfigStore {
       'DELETE FROM endpoint_access WHERE endpoint_key = ? AND account_key = ?',
     );
     this.clearAccessStmt = db.prepare('DELETE FROM endpoint_access WHERE endpoint_key = ?');
-    this.settingStmt = db.prepare('SELECT value FROM settings WHERE name = ?');
     this.setSettingStmt = db.prepare(
       `INSERT INTO settings (name, value) VALUES (?, ?)
        ON CONFLICT (name) DO UPDATE SET value = excluded.value`,
@@ -218,8 +233,7 @@ export class ConfigStore {
   }
 
   setting(name: SettingName): Uint8Array | undefined {
-    const row = this.settingStmt.get(name);
-    return row === undefined ? undefined : blob(row, 'value');
+    return readSetting(this.db, name);
   }
 
   setSetting(name: SettingName, value: Uint8Array): void {

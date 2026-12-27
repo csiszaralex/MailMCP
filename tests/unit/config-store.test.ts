@@ -2,13 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { accountRow, endpointRow } from './config-row-fixture.js';
-import { openVersion2 } from './store-fixture.js';
+import { openCurrent } from './store-fixture.js';
 
 let db: DatabaseSync;
 let store: ConfigStore;
 
 beforeEach(() => {
-  db = openVersion2();
+  db = openCurrent();
   store = new ConfigStore(db);
 });
 
@@ -28,6 +28,8 @@ describe('ConfigStore', () => {
       address: 'shop@example.com',
       username: 'login',
       provider: 'gmail',
+      auth: 'google',
+      signInNeeded: true,
       limit: 'send',
       askBeforeSend: false,
       signature: 'Best,\nAlex',
@@ -58,6 +60,8 @@ describe('ConfigStore', () => {
       address: 'new@example.com',
       username: 'new-login',
       provider: 'gmail',
+      auth: 'google',
+      signInNeeded: true,
       limit: 'draft',
       askBeforeSend: false,
       signature: 'S',
@@ -65,7 +69,7 @@ describe('ConfigStore', () => {
       imap: { host: 'in.example.com', port: 1 },
       smtp: { host: 'out.example.com', port: 2 },
       mailboxes: { sent: 'Sent' },
-      sealedPassword: Uint8Array.of(9, 8, 7),
+      sealedSecret: Uint8Array.of(9, 8, 7),
       test: { result: 'unreachable', at: 5 },
     });
     store.updateAccount(changed);

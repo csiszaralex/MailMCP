@@ -16,20 +16,20 @@ import { GMAIL_IMAP, GMAIL_SMTP } from './load.js';
 import { foldName, newKey } from './names.js';
 import { commonFields, displayNameSchema, serverAddressSchema } from './schema.js';
 import { buildSnapshot, type Endpoint, type Snapshot } from './snapshot.js';
-import type { AccessLevel, Account, PasswordLookup, Provider, ServerAddress } from './types.js';
+import type { AccessLevel, Account, AuthMethod, Provider, Secret, ServerAddress } from './types.js';
 
 /**
  * Why a value is refused. 'locked' is only for a slug a client is signed in on (D61); 'required' and
- * 'password_again' (D56) are only for the password; 'stale' is only for 'key': what is stored
- * changed after the form was built.
+ * 'password_again' (D56) are only for 'password', the field of either kind of Secret; 'stale' is
+ * only for 'key': what is stored changed after the form was built.
  */
 export type FieldError = 'invalid' | 'taken' | 'locked' | 'required' | 'password_again' | 'stale';
 
 /**
- * `changed` and `errors` name form fields: those of AccountFields plus 'password', or 'slug',
- * 'name' and 'access'. An account or endpoint that is not there (any more), and the built-in /mcp
- * where a stored endpoint is needed, is 'invalid' under the name of the parameter that carried its
- * key: 'key', 'endpointKey' or 'accountKey'.
+ * `changed` and `errors` name form fields: those of AccountFields plus 'password' (either kind of
+ * Secret), or 'slug', 'name' and 'access'. An account or endpoint that is not there (any more), and
+ * the built-in /mcp where a stored endpoint is needed, is 'invalid' under the name of the parameter
+ * that carried its key: 'key', 'endpointKey' or 'accountKey'.
  */
 export type Result<T> =
   { ok: true; value: T; changed: string[] } | { ok: false; errors: Record<string, FieldError> };
@@ -65,7 +65,7 @@ type AccountFields = Omit<AccountInput, 'imap' | 'smtp'> & {
   smtpPort: number;
 };
 
-/** A change to any of these needs the password again (D56). */
+/** A change to any of these needs the password or the Google sign-in again (D56, D85). */
 export const CONNECTION_FIELDS = [
   'address',
   'provider',
@@ -132,7 +132,7 @@ export function normalizeAccount(input: AccountInput): AccountInput {
   };
 }
 
-/** Names every field, so a stored row's key and password cannot come along. */
+/** Names every field, so a stored row's key and secret cannot come along. */
 function fieldsOf(account: AccountInput): AccountFields {
   return {
     id: account.id,
@@ -160,13 +160,14 @@ function revisionOf(values: readonly (string | number | boolean | null)[]): stri
 /**
  * Names the version of an account a form was built from, so a save cannot undo a change made since.
  * It hashes what saveAccount overwrites: the values of AccountFields and the connectionKey, which is
- * new with every new password. No password, sealed or not, goes in, so a page may carry it. The test
- * result is left out: a test that finishes meanwhile must not refuse the save.
+ * new with every new secret and so covers `auth` too. No secret, sealed or not, goes in, so a page
+ * may carry it. The test result and signInNeeded are left out: a test that finishes meanwhile, or a
+ * token Google refuses meanwhile, must not refuse the save.
  */
 export function accountRevision(row: AccountRow): string {
   return revisionOf([
     ...Object.values(fieldsOf(row)).map((value) => value ?? null),
-    connectionKeyOf(row.sealedPassword),
+    connectionKeyOf(row.sealedSecret),
   ]);
 }
 
@@ -183,6 +184,11 @@ function changedFields(old: AccountInput | undefined, next: AccountInput): strin
   return Object.entries(fieldsOf(next))
     .filter(([name, value]) => before.get(name) !== value)
     .map(([name]) => name);
+}
+
+/** Whether the row still has the connection and the secret `account` was built with (D66). */
+function isSameConnection(row: AccountRow, account: Pick<Account, 'connectionKey'>): boolean {
+  return connectionKeyOf(row.sealedSecret) === account.connectionKey;
 }
 
 function sameAccess(
@@ -206,7 +212,7 @@ export class Registry {
   readonly #config: ConfigStore;
   readonly #grants: GrantStore;
   /**
-   * The sealed password each mail account object was built with. It is weak, so an old version goes
+   * The sealed secret each mail account object was built with. It is weak, so an old version goes
    * away with the last request that holds it.
    */
   readonly #sealed = new WeakMap<Account, Uint8Array>();
@@ -244,61 +250,92 @@ export class Registry {
   }
 
   /**
-   * For the IMAP and SMTP layers. Opens the password the account object itself was built with, for
-   * that object's own servers, so a request on an old snapshot never gets a newer password. Only
+   * For the IMAP and SMTP layers. Opens the secret the account object itself was built with, for
+   * that object's own servers, so a request on an old snapshot never gets a newer secret. Only
    * the objects of Snapshot.mailAccounts work, not copies.
    */
-  readonly passwordFor: PasswordLookup = (account) => {
+  readonly secretFor = (account: Account): Secret => {
     const sealed = this.#sealed.get(account);
     // Names nothing: ImapPool puts this text into an error the model reads.
-    if (sealed === undefined) throw new Error('No password is stored for this account object.');
-    return this.#box.openPassword(sealed, account);
+    if (sealed === undefined) throw new Error('No secret is stored for this account object.');
+    return { auth: account.auth, value: this.#box.openSecret(sealed, account) };
   };
 
-  /** What saveAccount would refuse now, by field; empty if nothing. Writes nothing. */
-  checkAccount(
-    key: string | null,
-    input: AccountInput,
-    passwordTyped: boolean,
-    basedOn: string | undefined,
-  ): Record<string, FieldError> {
-    return this.#reviewAccount(key, normalizeAccount(input), passwordTyped, basedOn).errors;
+  /**
+   * Whether the owner has to sign in to Google again (D83). False for an object whose secret is not
+   * the stored one any more: the mark belongs to the stored one.
+   */
+  isSignInNeeded(account: Account): boolean {
+    const row = this.#current.accounts.find(({ key }) => key === account.key);
+    return row !== undefined && isSameConnection(row, account) && row.signInNeeded;
   }
 
   /**
-   * Adds an account (key null) or replaces the settings of one. An empty password keeps the saved
-   * one. `test` is the result of trying `password` with exactly this input, null if it was not
-   * tried. Without a password it is ignored and the old result stays, so that a result never
-   * describes a password it was not made with. `basedOn` is the accountRevision the form was built
-   * from: if the stored account differs by now, the save is 'stale'. Undefined skips that check.
+   * Google refused the token of this very account object. False, and nothing stored, if the account
+   * is gone or has another secret by now: a late failure must not mark a new sign-in (D83).
+   */
+  markSignInNeeded(account: Account): boolean {
+    // Marked before: nothing changes, so no listener has to hear of it.
+    if (this.isSignInNeeded(account)) return true;
+    return this.#change(() => {
+      const row = this.#account(account.key);
+      if (row === undefined || !isSameConnection(row, account)) return { ok: false };
+      this.#config.updateAccount({ ...row, signInNeeded: true });
+      return { ok: true };
+    }).ok;
+  }
+
+  /**
+   * What saveAccount would refuse now, by field; empty if nothing. Writes nothing. `newSecret` is the
+   * `auth` of the secret that would be saved, undefined if the saved one stays.
+   */
+  checkAccount(
+    key: string | null,
+    input: AccountInput,
+    newSecret: AuthMethod | undefined,
+    basedOn: string | undefined,
+  ): Record<string, FieldError> {
+    return this.#reviewAccount(key, normalizeAccount(input), newSecret, basedOn).errors;
+  }
+
+  /**
+   * Adds an account (key null) or replaces the settings of one. Without a secret, or with an empty
+   * one, the saved one stays. `test` is the result of trying `secret` with exactly this input, null
+   * if it was not tried. Without a secret it is ignored and the old result stays, so that a result
+   * never describes a secret it was not made with. `basedOn` is the accountRevision the form was
+   * built from: if the stored account differs by now, the save is 'stale'. Undefined skips that
+   * check.
    */
   saveAccount(
     key: string | null,
     input: AccountInput,
-    password: string | undefined,
+    secret: Secret | undefined,
     test: TestRecord | null,
     basedOn: string | undefined,
   ): Result<string> {
     const next = normalizeAccount(input);
-    const typed = password === '' ? undefined : password;
+    const fresh = secret?.value === '' ? undefined : secret;
     return this.#change((): Result<string> => {
-      const { old, errors } = this.#reviewAccount(key, next, typed !== undefined, basedOn);
+      const { old, errors } = this.#reviewAccount(key, next, fresh?.auth, basedOn);
       if (Object.keys(errors).length > 0) return fail(errors);
 
       const rowKey = old?.key ?? newKey();
-      const sealedPassword =
-        typed === undefined
-          ? old?.sealedPassword
-          : this.#box.sealPassword(typed, { ...next, key: rowKey });
-      // Only narrows the type: the review refuses a new account without a password.
-      if (sealedPassword === undefined) return fail({ password: 'required' });
+      const auth = fresh?.auth ?? old?.auth;
+      const sealedSecret =
+        fresh === undefined
+          ? old?.sealedSecret
+          : this.#box.sealSecret(fresh.value, { ...next, key: rowKey, auth: fresh.auth });
+      // Only narrows the types: the review refuses a new account without a secret.
+      if (auth === undefined || sealedSecret === undefined) return fail({ password: 'required' });
       const row: AccountRow = {
         ...next,
         key: rowKey,
-        sealedPassword,
+        auth,
+        sealedSecret,
+        signInNeeded: fresh === undefined && old?.signInNeeded === true,
         // Not on the form (D58).
         mailboxes: old?.mailboxes ?? {},
-        test: typed === undefined ? (old?.test ?? null) : test,
+        test: fresh === undefined ? (old?.test ?? null) : test,
       };
       if (old === undefined) {
         this.#config.insertAccount(row);
@@ -307,7 +344,7 @@ export class Registry {
         this.#config.updateAccount(row);
       }
       const changed = changedFields(old, next);
-      if (typed !== undefined) changed.push('password');
+      if (fresh !== undefined) changed.push('password');
       return { ok: true, value: rowKey, changed };
     });
   }
@@ -329,14 +366,12 @@ export class Registry {
 
   /**
    * Stores a test result for the connection it was made with. False, and nothing stored, if the
-   * account is gone or has another connection or password by now.
+   * account is gone or has another connection or secret by now.
    */
   setTest(key: string, connectionKey: string, test: TestRecord): boolean {
     return this.#change(() => {
       const row = this.#account(key);
-      if (row === undefined || connectionKeyOf(row.sealedPassword) !== connectionKey) {
-        return { ok: false };
-      }
+      if (row === undefined || !isSameConnection(row, { connectionKey })) return { ok: false };
       this.#config.updateAccount({ ...row, test });
       return { ok: true };
     }).ok;
@@ -437,7 +472,7 @@ export class Registry {
   #reviewAccount(
     key: string | null,
     next: AccountInput,
-    passwordTyped: boolean,
+    newSecret: AuthMethod | undefined,
     basedOn: string | undefined,
   ): { old: AccountRow | undefined; errors: Errors } {
     const accounts = this.#config.accounts();
@@ -460,7 +495,7 @@ export class Registry {
     if (others.some((other) => foldName(other.name) === foldName(next.name))) {
       errors.name = 'taken';
     }
-    if (!passwordTyped) {
+    if (newSecret === undefined) {
       if (old === undefined) {
         errors.password = 'required';
       } else {
@@ -469,6 +504,9 @@ export class Registry {
           errors.password = 'password_again';
         }
       }
+    } else if (newSecret === 'google' && next.provider !== 'gmail') {
+      // Only Gmail takes a Google token (D77), so any other account needs a password.
+      errors.password = 'password_again';
     }
     return { old, errors };
   }
@@ -500,7 +538,7 @@ export class Registry {
     const snapshot = buildSnapshot(accounts, this.#config.endpoints(), this.#publicUrl);
     for (const row of accounts) {
       const account = snapshot.mailAccounts.get(row.key);
-      if (account !== undefined) this.#sealed.set(account, row.sealedPassword);
+      if (account !== undefined) this.#sealed.set(account, row.sealedSecret);
     }
     return snapshot;
   }

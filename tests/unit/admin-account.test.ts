@@ -43,7 +43,7 @@ const byId = (id: string): AccountRow | undefined =>
 function passwordOf(key: string): string {
   const stored = test.main.registry.current().mailAccounts.get(key);
   if (stored === undefined) throw new Error('no such account');
-  return test.main.registry.passwordFor(stored);
+  return test.main.registry.secretFor(stored).value;
 }
 
 async function open(path: string): Promise<Form> {
@@ -780,7 +780,7 @@ describe('the account page', () => {
         limit: 'read',
         askBeforeSend: true,
       },
-      SAVED,
+      { auth: 'password', value: SAVED },
       null,
       undefined,
     );

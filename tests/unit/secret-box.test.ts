@@ -5,13 +5,15 @@ import {
   connectionKeyOf,
   DATA_KEY_BYTES,
   newDataKey,
-  type PasswordBinding,
+  type SecretBinding,
   SecretBox,
 } from '../../src/store/secret-box.js';
+import { SEALED_IN_VERSION_2 } from './store-fixture.js';
 
 const PASSWORD = 'invented pässword 1234';
-const BINDING: PasswordBinding = {
+const BINDING: SecretBinding = {
   key: 'work',
+  auth: 'password',
   provider: 'imap',
   username: 'alex@example.com',
   imap: { host: 'imap.example.com', port: 993 },
@@ -34,39 +36,39 @@ function flipped(sealed: Uint8Array, at: number): Uint8Array {
 
 function refusal(sealed: Uint8Array, binding = BINDING, opener = box): MailError {
   try {
-    opener.openPassword(sealed, binding);
+    opener.openSecret(sealed, binding);
   } catch (err) {
     if (err instanceof MailError) return err;
     throw err;
   }
-  throw new Error('openPassword did not throw');
+  throw new Error('openSecret did not throw');
 }
 
-describe('SecretBox passwords', () => {
+describe('SecretBox secrets', () => {
   it.each([PASSWORD, ''])('opens what it sealed', (password) => {
-    expect(box.openPassword(box.sealPassword(password, BINDING), BINDING)).toBe(password);
+    expect(box.openSecret(box.sealSecret(password, BINDING), BINDING)).toBe(password);
   });
 
   it('opens with another instance of the same key', () => {
-    const sealed = box.sealPassword(PASSWORD, BINDING);
-    expect(new SecretBox(Buffer.from(key)).openPassword(sealed, { ...BINDING })).toBe(PASSWORD);
+    const sealed = box.sealSecret(PASSWORD, BINDING);
+    expect(new SecretBox(Buffer.from(key)).openSecret(sealed, { ...BINDING })).toBe(PASSWORD);
   });
 
   it('writes the format byte, iv, tag and ciphertext', () => {
-    const sealed = box.sealPassword(PASSWORD, BINDING);
+    const sealed = box.sealSecret(PASSWORD, BINDING);
     expect(sealed[0]).toBe(1);
     expect(sealed).toHaveLength(CIPHERTEXT_AT + Buffer.byteLength(PASSWORD));
     expect(Buffer.from(sealed).includes(PASSWORD)).toBe(false);
   });
 
   it('seals the same password differently each time', () => {
-    const first = box.sealPassword(PASSWORD, BINDING);
-    const second = box.sealPassword(PASSWORD, BINDING);
+    const first = box.sealSecret(PASSWORD, BINDING);
+    const second = box.sealSecret(PASSWORD, BINDING);
     expect(Buffer.from(first).equals(second)).toBe(false);
     expect(connectionKeyOf(first)).not.toBe(connectionKeyOf(second));
   });
 
-  it.each<[string, Partial<PasswordBinding>]>([
+  it.each<[string, Partial<SecretBinding>]>([
     ['key', { key: 'home' }],
     ['provider', { provider: 'gmail' }],
     ['username', { username: 'other@example.com' }],
@@ -75,24 +77,55 @@ describe('SecretBox passwords', () => {
     ['smtp host', { smtp: { host: 'smtp.example.org', port: 465 } }],
     ['smtp port', { smtp: { host: 'smtp.example.com', port: 587 } }],
   ])('refuses a password whose %s changed', (_field, change) => {
-    const sealed = box.sealPassword(PASSWORD, BINDING);
+    const sealed = box.sealSecret(PASSWORD, BINDING);
     expect(refusal(sealed, { ...BINDING, ...change }).code).toBe('config_invalid');
   });
 
+  it('opens a password and a key check that were sealed before schema version 3', () => {
+    const { dataKey, binding, password, sealed, sealedCheck } = SEALED_IN_VERSION_2;
+    const old = new SecretBox(dataKey);
+    expect(old.openSecret(sealed, { ...binding, auth: 'password' })).toBe(password);
+    expect(old.opensCheck(sealedCheck)).toBe(true);
+  });
+
+  it('opens a password only as a password and a Google token only as a Google token', () => {
+    const asPassword: SecretBinding = { ...BINDING, provider: 'gmail', auth: 'password' };
+    const asGoogle: SecretBinding = { ...asPassword, auth: 'google' };
+    for (const [own, other] of [
+      [asPassword, asGoogle],
+      [asGoogle, asPassword],
+    ] as const) {
+      const sealed = box.sealSecret(PASSWORD, own);
+      expect(box.openSecret(sealed, own)).toBe(PASSWORD);
+      expect(refusal(sealed, other).code).toBe('config_invalid');
+    }
+  });
+
+  it.each<[string, Partial<SecretBinding>]>([
+    ['key', { key: 'home' }],
+    ['username', { username: 'other@example.com' }],
+    ['imap host', { imap: { host: 'imap.example.org', port: 993 } }],
+    ['smtp port', { smtp: { host: 'smtp.example.com', port: 587 } }],
+  ])('binds a Google token to the connection too: %s', (_field, change) => {
+    const google: SecretBinding = { ...BINDING, provider: 'gmail', auth: 'google' };
+    const sealed = box.sealSecret(PASSWORD, google);
+    expect(refusal(sealed, { ...google, ...change }).code).toBe('config_invalid');
+  });
+
   it('refuses a row moved to another account', () => {
-    const other: PasswordBinding = { ...BINDING, key: 'home', username: 'home@example.org' };
-    const sealed = box.sealPassword(PASSWORD, BINDING);
+    const other: SecretBinding = { ...BINDING, key: 'home', username: 'home@example.org' };
+    const sealed = box.sealSecret(PASSWORD, BINDING);
     expect(refusal(sealed, other).code).toBe('config_invalid');
   });
 
   it('keeps neighbouring fields apart', () => {
     // Joined with plain quotes and commas, these two would read the same.
-    const bound = (username: string, host: string): PasswordBinding => ({
+    const bound = (username: string, host: string): SecretBinding => ({
       ...BINDING,
       username,
       imap: { host, port: 993 },
     });
-    const sealed = box.sealPassword(PASSWORD, bound('a', 'b","c'));
+    const sealed = box.sealSecret(PASSWORD, bound('a', 'b","c'));
     expect(refusal(sealed, bound('a","b', 'c')).code).toBe('config_invalid');
   });
 
@@ -102,19 +135,19 @@ describe('SecretBox passwords', () => {
     ['tag', TAG_AT],
     ['ciphertext', CIPHERTEXT_AT],
   ])('refuses a flipped byte in the %s', (_part, at) => {
-    const sealed = box.sealPassword(PASSWORD, BINDING);
+    const sealed = box.sealSecret(PASSWORD, BINDING);
     expect(refusal(flipped(sealed, at)).code).toBe('config_invalid');
   });
 
   it('refuses a value cut short at any length', () => {
-    const sealed = box.sealPassword(PASSWORD, BINDING);
+    const sealed = box.sealSecret(PASSWORD, BINDING);
     for (let length = 0; length < sealed.length; length++) {
       expect(refusal(sealed.subarray(0, length)).code).toBe('config_invalid');
     }
   });
 
   it('refuses another key', () => {
-    const sealed = box.sealPassword(PASSWORD, BINDING);
+    const sealed = box.sealSecret(PASSWORD, BINDING);
     const other = new SecretBox(randomBytes(DATA_KEY_BYTES));
     expect(refusal(sealed, BINDING, other).code).toBe('config_invalid');
   });
@@ -124,7 +157,7 @@ describe('SecretBox passwords', () => {
   });
 
   it('names no secret in its errors', () => {
-    const sealed = box.sealPassword(PASSWORD, BINDING);
+    const sealed = box.sealSecret(PASSWORD, BINDING);
     const damaged = flipped(sealed, CIPHERTEXT_AT);
     const moved = refusal(sealed, { ...BINDING, key: 'home' });
     // Every failure looks the same, so the text cannot carry anything from the value.
@@ -161,13 +194,13 @@ describe('SecretBox check value', () => {
   it('refuses damaged values and a sealed password', () => {
     expect(box.opensCheck(new Uint8Array())).toBe(false);
     expect(box.opensCheck(flipped(box.sealCheck(), TAG_AT))).toBe(false);
-    expect(box.opensCheck(box.sealPassword(PASSWORD, BINDING))).toBe(false);
+    expect(box.opensCheck(box.sealSecret(PASSWORD, BINDING))).toBe(false);
   });
 });
 
 describe('connectionKeyOf', () => {
   it('is the iv in hex', () => {
-    const sealed = box.sealPassword(PASSWORD, BINDING);
+    const sealed = box.sealSecret(PASSWORD, BINDING);
     expect(connectionKeyOf(sealed)).toBe(Buffer.from(sealed.slice(IV_AT, TAG_AT)).toString('hex'));
   });
 });

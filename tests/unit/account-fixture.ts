@@ -11,6 +11,7 @@ export function testAccount(overrides: Partial<Account> = {}): Account {
     address: 'a@example.org',
     username: 'a@example.org',
     provider: 'imap',
+    auth: 'password',
     level: 'read',
     askBeforeSend: true,
     signature: undefined,

@@ -57,7 +57,7 @@ beforeEach(async () => {
       return late.depsFor(snapshot);
     },
   );
-  const connect = plainConnector(main.registry.passwordFor);
+  const connect = plainConnector((account) => main.registry.secretFor(account).value);
   pool = new ImapPool(async (account) => {
     const connection = await connect(account);
     connections.push(connection);

@@ -53,7 +53,7 @@ function toToken(row: Row): TokenRow {
   };
 }
 
-/** Grants and token hashes (D27). Every statement works on schema version 1 and 2. */
+/** Grants and token hashes (D27). Every statement works on every schema version from 1 on. */
 export class GrantStore {
   private readonly insertGrantStmt: StatementSync;
   private readonly touchGrantStmt: StatementSync;
@@ -106,8 +106,8 @@ export class GrantStore {
   }
 
   /**
-   * For the CLI, which runs next to the server: opens a database of version 1 or 2 and leaves its
-   * version and schema alone. Raising the version is the server's job.
+   * For the CLI, which runs next to the server: opens a database of any version from 1 to
+   * SCHEMA_VERSION and leaves its version and schema alone. Raising the version is the server's job.
    */
   static openExisting(path: string): { grants: GrantStore; close(): void } {
     const db = openFile(path);
