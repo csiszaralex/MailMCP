@@ -1,3 +1,4 @@
+import { escapeHtml } from '../html.js';
 import { AUTHORIZE_PATH } from './resources.js';
 
 /** What the login page shows about the pending authorization request (D31). */
@@ -46,18 +47,6 @@ export function loginPageHeaders(view: LoginView): Readonly<Record<string, strin
     'Content-Security-Policy': csp(`'self' ${view.redirectOrigin}`),
     'Referrer-Policy': 'same-origin',
   };
-}
-
-const ESCAPES: Readonly<Record<string, string>> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => ESCAPES[char] ?? char);
 }
 
 const STYLE = `
