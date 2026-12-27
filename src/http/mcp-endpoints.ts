@@ -83,10 +83,8 @@ class EndpointServer {
       const context = this.#context.getStore()?.request;
       if (context === undefined) throw new Error('An MCP server is built only for a request.');
       const { endpoint, deps } = context;
-      return buildMcpServer(
-        { accounts: endpoint.accounts, builtIn: endpoint.slug === null, name: endpoint.name },
-        deps,
-      );
+      const { accounts, slug, name, filters } = endpoint;
+      return buildMcpServer({ accounts, builtIn: slug === null, name, filters }, deps);
     },
     { maxRequestBodySize: MAX_REQUEST_BODY_BYTES },
   );

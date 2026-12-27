@@ -16,6 +16,10 @@ export type AccountFilter =
   /** The account's own first. At least one, and none without a condition. */
   | { kind: 'rules'; rules: readonly FilterRule[] };
 
+/** Every account has an entry (Endpoint.filters); one without is a bug and must not count as none. */
+export const filterOf = (filters: ReadonlyMap<string, AccountFilter>, key: string): AccountFilter =>
+  filters.get(key) ?? { kind: 'broken' };
+
 export interface Endpoint {
   key: string;
   /** Null for the built-in /mcp. */

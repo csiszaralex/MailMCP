@@ -3,9 +3,11 @@ import * as z from 'zod';
 import { Client, InMemoryTransport, type Tool } from '@modelcontextprotocol/client';
 import { McpServer } from '@modelcontextprotocol/server';
 import { buildMcpServer, type ToolDeps } from '../../src/server.js';
+import type { AccountFilter } from '../../src/config/snapshot.js';
 import type { Account } from '../../src/config/types.js';
 import { withUnlistedAccount } from '../../src/tools/scope.js';
 import { accountNamed, scopeOf } from './account-fixture.js';
+import { ruleFrom } from './config-row-fixture.js';
 
 // claude.ai ties "Always allow" to the tool name, its description and the descriptions of its
 // top-level parameters (D75), so a change to any of these texts has to be intentional.
@@ -127,6 +129,20 @@ describe('tool texts (D75)', () => {
       description: 'Invoices',
     };
     expect(await texts([FIRST, changed])).toEqual(await texts([FIRST, SECOND]));
+  });
+
+  it('lists the same tools whatever filter an account has', async () => {
+    const filters = new Map<string, AccountFilter>([
+      [FIRST.key, { kind: 'broken' }],
+      [SECOND.key, { kind: 'rules', rules: [ruleFrom('bob')] }],
+    ]);
+    for (const [accounts, name] of [
+      [[FIRST, SECOND], undefined],
+      [[FIRST], 'Office'],
+    ] as const) {
+      const filtered = await toolsOf(buildMcpServer(scopeOf(accounts, name, filters), deps));
+      expect(filtered).toEqual(await listTools([...accounts], name));
+    }
   });
 
   it('keeps the texts of the tools that remain when a level drops', async () => {

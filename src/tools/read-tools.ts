@@ -15,6 +15,8 @@ import { jsonResult, toolRunner, ToolFailure, UNTRUSTED_NOTE } from './result.js
 import {
   accountIdSchema,
   accountNamer,
+  filteredAccounts,
+  filterText,
   messageTarget,
   NO_TARGET,
   scopeHelpers,
@@ -106,6 +108,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
               provider: a.provider,
               level: a.level,
               description: a.description ?? null,
+              filter: filterText(scope, a),
             })),
           ),
         ),
@@ -151,6 +154,7 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
         messages: result.messages.map((m) => shape(m, args.view)),
         nextPageToken: result.nextPageToken,
         errors: result.errors,
+        filteredAccounts: filteredAccounts(scope, accounts),
       });
       if (result.errors.length === accounts.length) {
         // Every account failed: an error for the client, logged with the distinct codes.
@@ -299,13 +303,15 @@ export function registerReadTools(server: McpServer, scope: ToolScope, deps: Too
     account?: string | undefined;
   }) =>
     run('list_drafts', accountTarget(args.account), async () => {
-      const { key } = onlyAccount(args.account);
+      const account = onlyAccount(args.account);
+      const { key } = account;
       const offset = args.pageToken === undefined ? 0 : (decodeCursor(args.pageToken)[key] ?? 0);
       const page = await deps.providerFor(key).listDrafts(offset, args.pageSize);
       const nextOffset = offset + page.messages.length;
       return jsonResult({
         drafts: page.messages,
         nextPageToken: nextOffset < page.total ? encodeCursor({ [key]: nextOffset }) : null,
+        filteredAccounts: filteredAccounts(scope, [account]),
       });
     });
 
