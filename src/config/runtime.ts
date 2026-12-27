@@ -37,6 +37,12 @@ export function parseDebug(value: string | undefined): boolean {
   throw new MailError('config_invalid', `MAILMCP_DEBUG must be 0 or 1, got "${value}".`);
 }
 
+/** The OAuth client of the owner's Google Cloud project (D76). */
+export interface GoogleClient {
+  clientId: string;
+  clientSecret: string;
+}
+
 export interface RuntimeConfig {
   /** Origin only, e.g. http://127.0.0.1:8787 */
   publicUrl: URL;
@@ -53,6 +59,8 @@ export interface RuntimeConfig {
   totpSecret: Buffer;
   /** Encrypts the mailbox passwords in the database (D55). */
   dataKey: Buffer;
+  /** For Google sign-in (D76); undefined means it is not set up. */
+  google: GoogleClient | undefined;
 }
 
 /**
@@ -182,6 +190,18 @@ function loadAdmin(env: Env, publicUrl: URL, publicPort: number): RuntimeConfig[
   return { url, port };
 }
 
+/** Both variables or neither (D76). The errors name the variable only: the secret is a credential. */
+function loadGoogle(env: Env): GoogleClient | undefined {
+  const idName = 'MAILMCP_GOOGLE_CLIENT_ID';
+  const secretName = 'MAILMCP_GOOGLE_CLIENT_SECRET';
+  const clientId = read(env, idName);
+  const clientSecret = read(env, secretName);
+  if (clientId === undefined && clientSecret === undefined) return undefined;
+  if (clientId === undefined) throw invalid(`${idName} is required when ${secretName} is set.`);
+  if (clientSecret === undefined) throw invalid(`${secretName} is required when ${idName} is set.`);
+  return { clientId, clientSecret };
+}
+
 export function loadRuntime(env: Env): RuntimeConfig {
   const publicUrl = parsePublicUrl(required(env, 'MAILMCP_PUBLIC_URL'));
   const host = read(env, 'MAILMCP_HOST') ?? DEFAULT_HOST;
@@ -194,6 +214,7 @@ export function loadRuntime(env: Env): RuntimeConfig {
   const passwordHash = parseHash(required(env, 'MAILMCP_ADMIN_PASSWORD_HASH'));
   const totpSecret = parseTotpSecret(required(env, 'MAILMCP_TOTP_SECRET'));
   const dataKey = parseDataKey(required(env, 'MAILMCP_DATA_KEY'));
+  const google = loadGoogle(env);
 
   // The admin URL counts too: a public one means a deployment, even behind a loopback MAILMCP_HOST.
   const hosts = [publicUrl.hostname, host, ...(admin === undefined ? [] : [admin.url.hostname])];
@@ -215,6 +236,7 @@ export function loadRuntime(env: Env): RuntimeConfig {
     passwordHash,
     totpSecret,
     dataKey,
+    google,
   };
 }
 
