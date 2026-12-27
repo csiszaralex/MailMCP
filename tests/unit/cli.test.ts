@@ -159,7 +159,7 @@ describe('data-key', () => {
     expect(rest).toEqual(['']);
     expect(parseDataKey(key)).toHaveLength(DATA_KEY_BYTES);
     expect(h.err()).toBe(
-      'Put this into MAILMCP_DATA_KEY and keep a copy: without it the saved mailbox passwords are lost.\n',
+      'Put this into MAILMCP_DATA_KEY and keep a copy: without it the saved mailbox passwords and Google tokens are lost.\n',
     );
   });
 });

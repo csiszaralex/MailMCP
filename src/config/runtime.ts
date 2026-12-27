@@ -57,7 +57,7 @@ export interface RuntimeConfig {
   debug: boolean;
   passwordHash: PasswordHash;
   totpSecret: Buffer;
-  /** Encrypts the mailbox passwords in the database (D55). */
+  /** Encrypts the mailbox passwords and the Google tokens in the database (D55, D77). */
   dataKey: Buffer;
   /** For Google sign-in (D76); undefined means it is not set up. */
   google: GoogleClient | undefined;
