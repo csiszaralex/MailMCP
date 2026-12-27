@@ -119,7 +119,10 @@ export const en: typeof hu = {
   pwKeep: 'One is saved. Leave this empty to keep it.',
   pwAgain: 'The connection details changed, so enter the password again.',
   pwPending:
-    'The server remembers the password you just typed for 5 minutes, no need to type it again. It is not shown here.',
+    'The server remembers the password you just typed for 5 minutes. Until then you only need to type it again if you change the connection details. It is not shown here.',
+  pwForgotten:
+    'The password you typed is no longer remembered. Type it again, or leave it blank to keep the one saved before.',
+  pwForgottenNew: 'The password you typed is no longer remembered, so type it again.',
   stTested: (when) => `tested ${when}`,
   stUntested: 'not tested yet',
   stStale: 'changed since the last test',
@@ -234,7 +237,9 @@ export const en: typeof hu = {
     password_again: {
       password: 'The connection details changed, so enter the app password again.',
     },
-    stale: { key: 'It changed in the meantime. Look at it and save again.' },
+    stale: {
+      key: 'It changed in the meantime. This page now shows the current values, so make your change again.',
+    },
   },
 
   tSaved: (what) => `${what} is saved.`,
@@ -249,6 +254,8 @@ export const en: typeof hu = {
   tRevoked: (client, path) => `${client} is signed out of ${path}.`,
   tTestOk: (account) => `${account}: reading and sending both work.`,
   tTestBad: (account, why) => `${account}: ${why}`,
+  tTestMoved: (account) =>
+    `${account}: the connection changed in the meantime, so the result of this test was not saved. Test it again.`,
   tLimit: (account, level, endpoints) =>
     `New limit of ${account}: ${level}. It affects ${count(endpoints, 'endpoint')}.`,
   tDeletedAccount: (account) => `${account} is deleted.`,

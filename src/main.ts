@@ -24,6 +24,7 @@ import {
   stderrStartupLogger,
 } from './log.js';
 import { mailAccess } from './mail/access.js';
+import { connectImap, ConnectionTester, verifySmtp } from './mail/connection-test.js';
 import { tlsSmtpSender } from './smtp/sender.js';
 import { backupPath, BackupSchedule, writeBackup } from './store/backup.js';
 import { SecretBox } from './store/secret-box.js';
@@ -128,6 +129,7 @@ if (admin !== undefined) {
       clock: Date.now,
       registry,
       tokens,
+      tester: new ConnectionTester({ connectImap, verifySmtp, clock: Date.now }),
       behindProxy,
       remoteAddress,
       log: stderrAdminLogger,

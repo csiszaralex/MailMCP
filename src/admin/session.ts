@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Clock } from '../auth/tokens.js';
+import { PasswordSlot } from './held-password.js';
 import type { Undo } from './level-changes.js';
 import type { Flash } from './pages/layout.js';
 
@@ -18,8 +19,8 @@ export interface Session {
   flash: Flash | null;
   /** The last level change, if it can still be undone: one at a time. */
   undo: Undo | null;
-  /** Always null until the page that needs it gives it a type. */
-  held: null;
+  /** The password typed into an account form that was not saved. */
+  held: PasswordSlot;
 }
 
 interface Entry {
@@ -43,7 +44,7 @@ export class SessionStore {
     const id = randomBytes(ID_BYTES).toString('base64url');
     const now = this.#clock();
     this.#entries.set(id, {
-      session: { flash: null, undo: null, held: null },
+      session: { flash: null, undo: null, held: new PasswordSlot(this.#clock) },
       createdAt: now,
       usedAt: now,
     });
@@ -59,7 +60,9 @@ export class SessionStore {
     return entry.session;
   }
 
+  /** A held password goes at once, not with its timer. */
   delete(id: string): void {
+    this.#entries.get(id)?.session.held.clear();
     this.#entries.delete(id);
   }
 
@@ -68,7 +71,7 @@ export class SessionStore {
     const now = this.#clock();
     for (const [id, { createdAt, usedAt }] of this.#entries) {
       if (now - usedAt >= SESSION_IDLE_MS || now - createdAt >= SESSION_MAX_MS) {
-        this.#entries.delete(id);
+        this.delete(id);
       }
     }
   }

@@ -2,7 +2,9 @@ import type { AdminLogRecord } from '../../src/admin/log.js';
 import { createAdminApp } from '../../src/admin/app.js';
 import type { CredentialChecker } from '../../src/auth/credentials.js';
 import { totpAt } from '../../src/auth/totp.js';
+import type { Account } from '../../src/config/types.js';
 import type { HttpErrorRecord } from '../../src/log.js';
+import type { TestOutcome } from '../../src/mail/connection-test.js';
 import {
   CLIENT_IP,
   createTestApp,
@@ -27,11 +29,18 @@ export interface AdminRequest {
   headers?: Record<string, string | undefined>;
 }
 
+/** Stands in for ConnectionTester: no mail server, and every test succeeds until `answer` is set. */
+export interface FakeTester {
+  logins: { account: Account; password: string }[];
+  answer: () => TestOutcome | Promise<TestOutcome>;
+}
+
 export interface AdminTest {
   /** The public side; its db, clock and registry are the admin's too. */
   main: TestApp;
   app: ReturnType<typeof createAdminApp>;
   credentials: CredentialChecker;
+  tester: FakeTester;
   records: AdminLogRecord[];
   httpErrors: HttpErrorRecord[];
   /** The peer address of the next requests. */
@@ -55,6 +64,7 @@ export function createAdminTest(adminUrl: URL = ADMIN_URL, behindProxy = false):
   const records: AdminLogRecord[] = [];
   const httpErrors: HttpErrorRecord[] = [];
   const credentials = credentialsFor(main.store, main.now, 'admin');
+  const tester: FakeTester = { logins: [], answer: () => ({ result: 'ok' }) };
   let ip = CLIENT_IP;
   const app = createAdminApp({
     adminUrl,
@@ -62,6 +72,12 @@ export function createAdminTest(adminUrl: URL = ADMIN_URL, behindProxy = false):
     clock: main.now,
     registry: main.registry,
     tokens: main.tokens,
+    tester: {
+      test: async (account, password) => {
+        tester.logins.push({ account, password });
+        return tester.answer();
+      },
+    },
     behindProxy,
     remoteAddress: () => ip,
     log: (record) => {
@@ -96,6 +112,7 @@ export function createAdminTest(adminUrl: URL = ADMIN_URL, behindProxy = false):
     main,
     app,
     credentials,
+    tester,
     records,
     httpErrors,
     setIp: (next) => {

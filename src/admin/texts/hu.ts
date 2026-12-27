@@ -129,7 +129,12 @@ export const hu = {
   pwKeep: 'Már van elmentett jelszó. Ha üresen hagyod, az marad érvényben.',
   pwAgain: 'Megváltoztak a kapcsolat adatai, ezért írd be újra a jelszót.',
   pwPending:
-    'Az imént beírt jelszót a szerver 5 percig megjegyzi, addig nem kell újra beírnod. Itt nem jelenik meg.',
+    'Az imént beírt jelszót a szerver 5 percig megjegyzi. Addig csak akkor kell újra beírnod, ha módosítod a kapcsolat adatait. Itt nem jelenik meg.',
+  /** A form that counted on a remembered password, saved after it was forgotten. */
+  pwForgotten:
+    'Az imént beírt jelszót már nem őrizzük. Írd be újra, vagy hagyd üresen, és a korábban elmentett marad érvényben.',
+  /** The same for a new account, which has no saved password. */
+  pwForgottenNew: 'Az imént beírt jelszót már nem őrizzük, ezért írd be újra.',
   stTested: (when: string) => `tesztelve: ${when}`,
   stUntested: 'még nincs tesztelve',
   stStale: 'a legutóbbi teszt óta módosult',
@@ -252,7 +257,9 @@ export const hu = {
     password_again: {
       password: 'Megváltoztak a kapcsolat adatai, ezért írd be újra az alkalmazásjelszót.',
     },
-    stale: { key: 'Közben megváltozott. Nézd át, és mentsd el újra.' },
+    stale: {
+      key: 'Közben megváltozott. Az oldal már a mostani adatokat mutatja, ezért végezd el újra a módosítást.',
+    },
   } satisfies Record<FieldError, object>,
 
   tSaved: (what: string) => `Elmentve: ${what}.`,
@@ -267,6 +274,8 @@ export const hu = {
   tRevoked: (client: string, path: string) => `Kijelentkeztetve: ${client}, ${path}.`,
   tTestOk: (account: string) => `${account}: az olvasás és a küldés is működik.`,
   tTestBad: (account: string, why: string) => `${account}: ${why}`,
+  tTestMoved: (account: string) =>
+    `${account}: a kapcsolat közben megváltozott, ezért ennek a tesztnek az eredményét nem mentettük el. Teszteld újra.`,
   tLimit: (account: string, level: string, endpoints: number) =>
     `${article(account)} ${account} fiók új felső határa: ${level}. ${String(endpoints)} végpontot érint.`,
   tDeletedAccount: (account: string) => `Törölve: ${account}.`,
