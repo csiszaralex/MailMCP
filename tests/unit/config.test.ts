@@ -98,6 +98,8 @@ describe('loadConfig', () => {
       '    level: draft\n    description: "Bookings\\nand guests"\n',
     );
     expectConfigError(() => loadConfig(multiLine, ENV), 'description must be one line');
+    const separator = multiLine.replace('\\nand', '\\u2028and');
+    expectConfigError(() => loadConfig(separator, ENV), 'description must be one line');
     const long = VALID.replace(
       '    level: draft\n',
       `    level: draft\n    description: ${'x'.repeat(DESCRIPTION_MAX_CHARS + 1)}\n`,
@@ -160,6 +162,13 @@ accounts:
   - { id: Work_Box, address: a@example.com, provider: gmail, level: read }
 `;
     expectConfigError(() => loadConfig(yaml, {}), 'id');
+  });
+
+  it('rejects a username or host with a line break', () => {
+    const username = VALID.replace('username: info', 'username: "info\\r\\nA1 LOGOUT"');
+    expectConfigError(() => loadConfig(username, ENV), 'username must be one line');
+    const host = VALID.replace('imap: { host: mail', 'imap: { host: "mail\\nx", port: 993 } #');
+    expectConfigError(() => loadConfig(host, ENV), 'host must not contain spaces');
   });
 
   it('rejects unknown keys', () => {
