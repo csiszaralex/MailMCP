@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { GrantStore } from '../../src/store/grant-store.js';
 import { Store, type GrantRow } from '../../src/store/store.js';
 import { openTestStore, openVersion1 } from './store-fixture.js';
 
@@ -175,22 +176,32 @@ describe('Store tokens', () => {
 describe('Store login failures', () => {
   it('counts failures per ip and in total since a time', () => {
     const store = memory();
-    store.recordLoginFailure('1.1.1.1', 10 * MINUTE);
-    store.recordLoginFailure('1.1.1.1', 11 * MINUTE);
-    store.recordLoginFailure('2.2.2.2', 12 * MINUTE);
-    expect(store.countLoginFailures(0, '1.1.1.1')).toBe(2);
-    expect(store.countLoginFailures(0, '2.2.2.2')).toBe(1);
-    expect(store.countLoginFailures(0)).toBe(3);
-    expect(store.countLoginFailures(11 * MINUTE, '1.1.1.1')).toBe(1);
-    expect(store.countLoginFailures(11 * MINUTE)).toBe(2);
-    expect(store.countLoginFailures(0, '3.3.3.3')).toBe(0);
+    store.recordLoginFailure('1.1.1.1', 'public', 10 * MINUTE);
+    store.recordLoginFailure('1.1.1.1', 'public', 11 * MINUTE);
+    store.recordLoginFailure('2.2.2.2', 'public', 12 * MINUTE);
+    expect(store.countLoginFailures(0, { ip: '1.1.1.1' })).toBe(2);
+    expect(store.countLoginFailures(0, { ip: '2.2.2.2' })).toBe(1);
+    expect(store.countLoginFailures(0, { surface: 'public' })).toBe(3);
+    expect(store.countLoginFailures(11 * MINUTE, { ip: '1.1.1.1' })).toBe(1);
+    expect(store.countLoginFailures(11 * MINUTE, { surface: 'public' })).toBe(2);
+    expect(store.countLoginFailures(0, { ip: '3.3.3.3' })).toBe(0);
+  });
+
+  it('counts one ip on both surfaces, but every ip on one surface only', () => {
+    const store = memory();
+    store.recordLoginFailure('1.1.1.1', 'public', MINUTE);
+    store.recordLoginFailure('1.1.1.1', 'admin', MINUTE);
+    store.recordLoginFailure('2.2.2.2', 'admin', MINUTE);
+    expect(store.countLoginFailures(0, { ip: '1.1.1.1' })).toBe(2);
+    expect(store.countLoginFailures(0, { surface: 'public' })).toBe(1);
+    expect(store.countLoginFailures(0, { surface: 'admin' })).toBe(2);
   });
 
   it('finds the oldest failure of an ip since a time', () => {
     const store = memory();
-    store.recordLoginFailure('1.1.1.1', 10 * MINUTE);
-    store.recordLoginFailure('1.1.1.1', 12 * MINUTE);
-    store.recordLoginFailure('2.2.2.2', 5 * MINUTE);
+    store.recordLoginFailure('1.1.1.1', 'public', 10 * MINUTE);
+    store.recordLoginFailure('1.1.1.1', 'public', 12 * MINUTE);
+    store.recordLoginFailure('2.2.2.2', 'public', 5 * MINUTE);
     expect(store.oldestLoginFailure(0, '1.1.1.1')).toBe(10 * MINUTE);
     expect(store.oldestLoginFailure(11 * MINUTE, '1.1.1.1')).toBe(12 * MINUTE);
     expect(store.oldestLoginFailure(13 * MINUTE, '1.1.1.1')).toBeUndefined();
@@ -199,19 +210,19 @@ describe('Store login failures', () => {
 
   it('clears the failures of one ip only', () => {
     const store = memory();
-    store.recordLoginFailure('1.1.1.1', 10 * MINUTE);
-    store.recordLoginFailure('2.2.2.2', 10 * MINUTE);
+    store.recordLoginFailure('1.1.1.1', 'public', 10 * MINUTE);
+    store.recordLoginFailure('2.2.2.2', 'public', 10 * MINUTE);
     store.clearLoginFailures('1.1.1.1');
-    expect(store.countLoginFailures(0, '1.1.1.1')).toBe(0);
-    expect(store.countLoginFailures(0, '2.2.2.2')).toBe(1);
+    expect(store.countLoginFailures(0, { ip: '1.1.1.1' })).toBe(0);
+    expect(store.countLoginFailures(0, { ip: '2.2.2.2' })).toBe(1);
   });
 
   it('deletes failures older than 15 minutes when recording', () => {
     const store = memory();
-    store.recordLoginFailure('1.1.1.1', 0);
-    store.recordLoginFailure('1.1.1.1', 1);
-    store.recordLoginFailure('2.2.2.2', 15 * MINUTE + 1);
-    expect(store.countLoginFailures(0)).toBe(2);
+    store.recordLoginFailure('1.1.1.1', 'public', 0);
+    store.recordLoginFailure('1.1.1.1', 'public', 1);
+    store.recordLoginFailure('2.2.2.2', 'public', 15 * MINUTE + 1);
+    expect(store.countLoginFailures(0, { surface: 'public' })).toBe(2);
   });
 });
 
@@ -240,12 +251,13 @@ describe('Store TOTP steps', () => {
   });
 });
 
-describe('Store and the schema versions', () => {
-  it.each([1, 2])('Store works on a database of either version (%i)', (version) => {
+describe('GrantStore and the schema versions', () => {
+  // The CLI reads the live file before the server has migrated it. Store itself needs version 2.
+  it.each([1, 2])('GrantStore works on a database of either version (%i)', (version) => {
     const db = version === 1 ? openVersion1() : openTestStore().db;
     try {
       expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: version });
-      const store = new Store(db);
+      const store = new GrantStore(db);
       store.insertGrant(GRANT);
       store.touchGrant('grant-a', 2_000);
       store.insertToken({ hash: 'h1', grantId: 'grant-a', kind: 'refresh', expiresAt: 9_000 });
@@ -259,15 +271,6 @@ describe('Store and the schema versions', () => {
       expect(store.revokeGrant('grant-a', 5_000)).toBe(false);
       store.pruneTokens(10_000);
       expect(store.findToken('h1')).toBeUndefined();
-
-      store.recordLoginFailure('192.0.2.1', 1_000);
-      expect(store.countLoginFailures(0)).toBe(1);
-      expect(store.countLoginFailures(0, '192.0.2.1')).toBe(1);
-      expect(store.oldestLoginFailure(0, '192.0.2.1')).toBe(1_000);
-      store.clearLoginFailures('192.0.2.1');
-      expect(store.countLoginFailures(0)).toBe(0);
-      expect(store.claimTotpStep(100, 1_000)).toBe(true);
-      expect(store.claimTotpStep(100, 1_000)).toBe(false);
     } finally {
       db.close();
     }

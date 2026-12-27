@@ -3,9 +3,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Hono } from 'hono';
 import { CimdResolver } from '../../src/auth/cimd.js';
 import { AuthorizationFlow, endpointLookup } from '../../src/auth/flow.js';
+import { CredentialChecker } from '../../src/auth/credentials.js';
 import { LoginLimiter } from '../../src/auth/limiter.js';
 import { hashPassword, parsePasswordHash } from '../../src/auth/password.js';
-import { TokenService } from '../../src/auth/tokens.js';
+import { TokenService, type Clock } from '../../src/auth/tokens.js';
 import { Registry } from '../../src/config/registry.js';
 import type { Snapshot } from '../../src/config/snapshot.js';
 import type { Account } from '../../src/config/types.js';
@@ -15,7 +16,7 @@ import type { MailProvider } from '../../src/mail/types.js';
 import type { ToolDeps } from '../../src/server.js';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { DATA_KEY_BYTES, SecretBox } from '../../src/store/secret-box.js';
-import { Store } from '../../src/store/store.js';
+import { Store, type LoginSurface } from '../../src/store/store.js';
 import { accountNamed } from './account-fixture.js';
 import { accountRow, endpointRow } from './config-row-fixture.js';
 import { openVersion2 } from './store-fixture.js';
@@ -55,12 +56,28 @@ const readOnlyDeps = (snapshot: Snapshot): ToolDeps => ({
   log: () => undefined,
 });
 
+/** The sign-in check of one surface, as main.ts builds it, for PASSWORD and TOTP_SECRET. */
+export function credentialsFor(
+  store: Store,
+  clock: Clock,
+  surface: LoginSurface,
+): CredentialChecker {
+  return new CredentialChecker({
+    limiter: new LoginLimiter(store, clock, surface),
+    store,
+    passwordHash: PASSWORD_HASH,
+    totpSecret: TOTP_SECRET,
+    clock,
+  });
+}
+
 export interface TestApp {
   app: Hono;
   /** A change made here reaches the app, as in the real server. */
   registry: Registry;
   flow: AuthorizationFlow;
   tokens: TokenService;
+  store: Store;
   /** Close it when the test is done. */
   db: DatabaseSync;
   /** The injected clock's current time in milliseconds. */
@@ -122,10 +139,7 @@ export function createTestApp(
     endpointFor: endpointLookup(current),
     cimd: new CimdResolver(fetchCimd, clock),
     tokens,
-    limiter: new LoginLimiter(store, clock),
-    store,
-    passwordHash: PASSWORD_HASH,
-    totpSecret: TOTP_SECRET,
+    credentials: credentialsFor(store, clock, 'public'),
     clock,
     log,
   });
@@ -144,6 +158,7 @@ export function createTestApp(
     registry,
     flow,
     tokens,
+    store,
     db,
     now: clock,
     advance: (ms) => {

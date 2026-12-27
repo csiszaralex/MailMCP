@@ -114,12 +114,14 @@ interface Server {
   stop: () => Promise<void>;
 }
 
-async function serve(env: Record<string, string> = {}): Promise<Server> {
+/** With an admin port the server is ready only when both are open. */
+async function serve(env: Record<string, string> = {}, adminPort?: number): Promise<Server> {
   const port = await freePort();
+  const ports = adminPort === undefined ? 1 : 2;
   const child = launch(port, { MAILMCP_DATA_KEY: DATA_KEY, ...env });
   await new Promise<void>((resolve, reject) => {
     const check = (): void => {
-      if (child.stderr().includes('listening on')) resolve();
+      if (child.stderr().split('listening on').length > ports) resolve();
     };
     child.process.stderr?.on('data', check);
     void child.exited.then(() => {
@@ -137,6 +139,7 @@ async function serve(env: Record<string, string> = {}): Promise<Server> {
         .stderr()
         .trimEnd()
         .replaceAll(String(port), 'PORT')
+        .replaceAll(String(adminPort), 'ADMIN')
         .split('\n')
         .map((line) => line.replace(/"time":"[^"]+",/, '')),
     stop: async () => {
@@ -205,5 +208,79 @@ describe('main', () => {
       listening(0),
     ]);
     await server.stop();
+  });
+
+  it('opens no admin port without MAILMCP_ADMIN_URL', async () => {
+    const adminPort = await freePort();
+    const server = await serve({ MAILMCP_ADMIN_PORT: String(adminPort) });
+    expect(server.log()).toEqual(['{"event":"no_accounts"}', listening(0)]);
+    await expect(fetch(`http://127.0.0.1:${String(adminPort)}/sign-in`)).rejects.toThrow();
+    expect(await server.status('/sign-in')).toBe(404);
+    await server.stop();
+  });
+
+  it('serves the admin interface on its own port', async () => {
+    const adminPort = await freePort();
+    const adminUrl = `http://127.0.0.1:${String(adminPort)}`;
+    const server = await serve(
+      {
+        MAILMCP_ADMIN_URL: adminUrl,
+        MAILMCP_ADMIN_PORT: String(adminPort),
+        MAILMCP_BEHIND_PROXY: '1',
+      },
+      adminPort,
+    );
+    const admin = async (path: string): Promise<Response> =>
+      fetch(`${adminUrl}${path}`, { redirect: 'manual' });
+    const page = await admin('/sign-in');
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(await page.text()).toContain('name="totp"');
+    expect((await admin('/site.css')).status).toBe(200);
+    expect((await admin('/mcp')).headers.get('location')).toBe('/sign-in');
+    expect(await server.status('/sign-in')).toBe(404);
+    expect(await server.status('/mcp')).toBe(401);
+
+    // The client address, the log and the limiter's surface are wired too.
+    const refused = await fetch(`${adminUrl}/sign-in`, {
+      method: 'POST',
+      headers: { origin: adminUrl, 'x-forwarded-for': '192.0.2.1, 198.51.100.1' },
+      body: new URLSearchParams({ password: 'wrong', totp: '' }),
+    });
+    expect(refused.status).toBe(422);
+    const db = openFile(storePath(dataDir));
+    const failures = db.prepare('SELECT ip, surface FROM login_failures').all();
+    db.close();
+    expect(failures).toEqual([{ ip: '198.51.100.1', surface: 'admin' }]);
+    expect(server.log().sort()).toEqual(
+      [
+        '{"event":"no_accounts"}',
+        listening(0),
+        'mailmcp: admin interface listening on 127.0.0.1:ADMIN, URL http://127.0.0.1:ADMIN',
+        '{"event":"admin_login_failed","ip":"198.51.100.1"}',
+      ].sort(),
+    );
+    await server.stop();
+  });
+
+  it('stops when the admin port is taken, and says so', async () => {
+    const taken = createServer();
+    await new Promise<void>((resolve) => {
+      taken.listen(0, '127.0.0.1', resolve);
+    });
+    try {
+      const adminPort = String((taken.address() as AddressInfo).port);
+      const child = launch(await freePort(), {
+        MAILMCP_DATA_KEY: DATA_KEY,
+        MAILMCP_ADMIN_URL: `http://127.0.0.1:${adminPort}`,
+        MAILMCP_ADMIN_PORT: adminPort,
+      });
+      expect(await child.exited).toBe(1);
+      expect(child.stderr()).toContain(
+        `mailmcp: cannot listen on 127.0.0.1:${adminPort}: EADDRINUSE\n`,
+      );
+    } finally {
+      taken.close();
+    }
   });
 });

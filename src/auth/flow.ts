@@ -10,14 +10,11 @@ import { parseJsonText } from '../boundary.js';
 import { isLoopbackHost } from '../config/runtime.js';
 import type { Snapshot } from '../config/snapshot.js';
 import type { AuthEventRecord, AuthLogger } from '../log.js';
-import type { Store } from '../store/store.js';
 import { CimdError, type CimdResolver, redirectUriAllowed } from './cimd.js';
-import type { LoginLimiter } from './limiter.js';
+import type { CredentialChecker } from './credentials.js';
 import type { LoginView } from './login-page.js';
-import { verifyPassword, type PasswordHash } from './password.js';
 import { normalizeResource, SUPPORTED_SCOPES } from './resources.js';
 import { type Clock, TokenGrantError, type TokenResponse, type TokenService } from './tokens.js';
-import { matchTotp } from './totp.js';
 
 /** Longer than any real client_id URL; a rejected value is logged only up to this length. */
 const MAX_LOGGED_CLIENT_ID_LENGTH = 512;
@@ -147,10 +144,8 @@ export interface AuthorizationFlowDeps {
   endpointFor: (resource: string) => SignInEndpoint | undefined;
   cimd: CimdResolver;
   tokens: TokenService;
-  limiter: LoginLimiter;
-  store: Store;
-  passwordHash: PasswordHash;
-  totpSecret: Buffer;
+  /** The one of the public surface. */
+  credentials: CredentialChecker;
   clock: Clock;
   log: AuthLogger;
 }
@@ -320,7 +315,7 @@ export class AuthorizationFlow {
 
   /**
    * POST /authorize: checks that the endpoint is still the one the form was opened for (D62), then
-   * the limiter, then the password and the TOTP code, always both.
+   * the credentials.
    */
   complete(input: {
     requestId: string;
@@ -339,20 +334,13 @@ export class AuthorizationFlow {
       return { kind: 'error_page', message: UNKNOWN_REQUEST };
     }
 
-    const decision = this.deps.limiter.check(input.ip);
-    if (!decision.allowed) {
-      this.event('login_blocked', binding, input.ip, 'too many failures');
-      return { kind: 'blocked', retryAfterSeconds: decision.retryAfterSeconds };
-    }
-
     const now = this.deps.clock();
-    // The hash is computed even for a malformed code, so timing does not tell which field failed.
-    const passwordOk = verifyPassword(this.deps.passwordHash, input.password);
-    const step = matchTotp(this.deps.totpSecret, input.totp, now);
-    // A step is claimed only after a right password, so a stranger cannot burn the code.
-    const ok = passwordOk && step !== undefined && this.deps.store.claimTotpStep(step, now);
-    if (!ok) {
-      this.deps.limiter.recordFailure(input.ip);
+    const result = this.deps.credentials.check(input);
+    if (result.kind === 'blocked') {
+      this.event('login_blocked', binding, input.ip, 'too many failures');
+      return result;
+    }
+    if (result.kind === 'failed') {
       this.event('login_failed', binding, input.ip, 'invalid credentials');
       return {
         kind: 'login',
@@ -361,7 +349,6 @@ export class AuthorizationFlow {
       };
     }
 
-    this.deps.limiter.recordSuccess(input.ip);
     this.spent.set(nonce, request.expiresAt);
     const grantId = this.deps.tokens.createGrant({
       clientId: binding.clientId,

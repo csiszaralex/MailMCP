@@ -11,15 +11,20 @@ const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_ACCOUNTS_FILE = 'accounts.yaml';
 
 export const DEFAULT_PORT = 8787;
+export const DEFAULT_ADMIN_PORT = 8788;
 
-/** MAILMCP_PORT: unset means DEFAULT_PORT; anything but a decimal 1-65535 stops the start. */
-export function parsePort(value: string | undefined): number {
-  if (value === undefined) return DEFAULT_PORT;
+/** MAILMCP_PORT or `name`: unset means the default; anything but a decimal 1-65535 stops the start. */
+export function parsePort(
+  value: string | undefined,
+  name = 'MAILMCP_PORT',
+  unset = DEFAULT_PORT,
+): number {
+  if (value === undefined) return unset;
   const port = /^\d{1,5}$/.test(value) ? Number(value) : NaN;
   if (!(port >= 1 && port <= 65535)) {
     throw new MailError(
       'config_invalid',
-      `MAILMCP_PORT must be an integer from 1 to 65535, got "${value}".`,
+      `${name} must be an integer from 1 to 65535, got "${value}".`,
     );
   }
   return port;
@@ -37,6 +42,8 @@ export interface RuntimeConfig {
   publicUrl: URL;
   host: string;
   port: number;
+  /** The admin interface (D68); undefined means it does not run. */
+  admin: { url: URL; port: number } | undefined;
   dataDir: string;
   /** Read at a start until its accounts are imported, which happens once (D57). */
   accountsFile: string;
@@ -75,25 +82,27 @@ function required(env: Env, name: string): string {
 }
 
 /**
- * The hosts on which the public URL may use http (D30). Narrower than isLoopbackHost: the MCP SDK's
- * buildOAuthProtectedResourceMetadata accepts an http issuer only on localhost and 127.0.0.1, so
- * http://[::1] would pass here and then fail every request for that metadata.
+ * The hosts on which the public URL may use http (D30), and by the same rule the admin URL (D68).
+ * Narrower than isLoopbackHost: the MCP SDK's buildOAuthProtectedResourceMetadata accepts an http
+ * issuer only on localhost and 127.0.0.1, so http://[::1] would pass here and then fail every
+ * request for that metadata.
  */
 const HTTP_PUBLIC_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost']);
 
-/** The errors never quote the value: a URL with credentials would print a password. */
-function parsePublicUrl(text: string): URL {
+/**
+ * MAILMCP_PUBLIC_URL or `name`. The errors never quote the value: a URL with credentials would print
+ * a password.
+ */
+function parsePublicUrl(text: string, name = 'MAILMCP_PUBLIC_URL'): URL {
   let url: URL;
   try {
     url = new URL(text);
   } catch {
-    throw invalid('MAILMCP_PUBLIC_URL must be an absolute URL.');
+    throw invalid(`${name} must be an absolute URL.`);
   }
   const allowedScheme = HTTP_PUBLIC_HOSTS.has(url.hostname) ? ['http:', 'https:'] : ['https:'];
   if (!allowedScheme.includes(url.protocol)) {
-    throw invalid(
-      'MAILMCP_PUBLIC_URL must use https (http is allowed only for 127.0.0.1 and localhost).',
-    );
+    throw invalid(`${name} must use https (http is allowed only for 127.0.0.1 and localhost).`);
   }
   if (
     url.pathname !== '/' ||
@@ -102,9 +111,7 @@ function parsePublicUrl(text: string): URL {
     url.username !== '' ||
     url.password !== ''
   ) {
-    throw invalid(
-      'MAILMCP_PUBLIC_URL must be an origin only: no path, query, fragment or credentials.',
-    );
+    throw invalid(`${name} must be an origin only: no path, query, fragment or credentials.`);
   }
   return new URL(url.origin);
 }
@@ -153,10 +160,33 @@ export function parseDataKey(text: string): Buffer {
   return key;
 }
 
+/**
+ * The admin needs a host name of its own: a reverse proxy routes by name, and cookies ignore the
+ * port, so the public side would get the session cookie too (D68, D69). A local run on loopback may
+ * use one name with two ports.
+ */
+function loadAdmin(env: Env, publicUrl: URL, publicPort: number): RuntimeConfig['admin'] {
+  const text = read(env, 'MAILMCP_ADMIN_URL');
+  if (text === undefined) return undefined;
+  const url = parsePublicUrl(text, 'MAILMCP_ADMIN_URL');
+  const port = parsePort(read(env, 'MAILMCP_ADMIN_PORT'), 'MAILMCP_ADMIN_PORT', DEFAULT_ADMIN_PORT);
+  const sameName = url.hostname === publicUrl.hostname && !isLoopbackHost(url.hostname);
+  if (sameName || url.host === publicUrl.host) {
+    throw invalid(
+      'MAILMCP_ADMIN_URL must have another host name than MAILMCP_PUBLIC_URL (on loopback another port is enough).',
+    );
+  }
+  if (port === publicPort) {
+    throw invalid('MAILMCP_ADMIN_PORT must be another port than MAILMCP_PORT.');
+  }
+  return { url, port };
+}
+
 export function loadRuntime(env: Env): RuntimeConfig {
   const publicUrl = parsePublicUrl(required(env, 'MAILMCP_PUBLIC_URL'));
   const host = read(env, 'MAILMCP_HOST') ?? DEFAULT_HOST;
   const port = parsePort(read(env, 'MAILMCP_PORT'));
+  const admin = loadAdmin(env, publicUrl, port);
   const dataDir = read(env, 'MAILMCP_DATA_DIR') ?? DEFAULT_DATA_DIR;
   const accountsFile = read(env, 'MAILMCP_ACCOUNTS_FILE') ?? DEFAULT_ACCOUNTS_FILE;
   const behindProxy = parseBehindProxy(read(env, 'MAILMCP_BEHIND_PROXY'));
@@ -165,9 +195,11 @@ export function loadRuntime(env: Env): RuntimeConfig {
   const totpSecret = parseTotpSecret(required(env, 'MAILMCP_TOTP_SECRET'));
   const dataKey = parseDataKey(required(env, 'MAILMCP_DATA_KEY'));
 
-  if (debug && !(isLoopbackHost(publicUrl.hostname) && isLoopbackHost(host))) {
+  // The admin URL counts too: a public one means a deployment, even behind a loopback MAILMCP_HOST.
+  const hosts = [publicUrl.hostname, host, ...(admin === undefined ? [] : [admin.url.hostname])];
+  if (debug && !hosts.every(isLoopbackHost)) {
     throw invalid(
-      'MAILMCP_DEBUG=1 needs a loopback MAILMCP_PUBLIC_URL host and a loopback MAILMCP_HOST: per D25 the protocol debug log only runs locally.',
+      'MAILMCP_DEBUG=1 needs a loopback host in MAILMCP_PUBLIC_URL, MAILMCP_HOST and, if set, MAILMCP_ADMIN_URL: per D25 the protocol debug log only runs locally.',
     );
   }
 
@@ -175,6 +207,7 @@ export function loadRuntime(env: Env): RuntimeConfig {
     publicUrl,
     host,
     port,
+    admin,
     dataDir,
     accountsFile,
     behindProxy,
