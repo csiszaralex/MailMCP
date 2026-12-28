@@ -328,9 +328,17 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
       const unsaved = saved === undefined || !sameValues(values, valuesOf(saved));
       return leaveDraft({ values, revision, unsaved, ...view });
     };
-    const fail = (reason: AdminGoogleRecord['reason'], refused: string): Response => {
+    const logFailure = (reason: AdminGoogleRecord['reason']): void => {
       log({ event: 'google_sign_in_failed', target: accountKey, reason });
+    };
+    const fail = (reason: AdminGoogleRecord['reason'], refused: string): Response => {
+      logFailure(reason);
       return keepForm({ refused });
+    };
+    /** Signed out while waiting: there is no session to leave a message in. */
+    const abandon = (): Response => {
+      logFailure('session');
+      return c.redirect(SIGN_IN_PATH, 303);
     };
 
     if (codeVerifier === undefined) return fail('state', t.googleExpired);
@@ -344,7 +352,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
       if (!(err instanceof GoogleError)) throw err;
       signIn = err;
     }
-    if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
+    if (signedOut(c)) return abandon();
     if (signIn instanceof GoogleError) {
       return fail(signIn.reason, googleErrorText(t, signIn.reason));
     }
@@ -355,7 +363,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     const tested = accountToTest(account, 'google');
     const { accessToken, refreshToken } = signIn;
     const outcome = await deps.tester.test(tested, { accessToken, fresh: true });
-    if (signedOut(c)) return c.redirect(SIGN_IN_PATH, 303);
+    if (signedOut(c)) return abandon();
     const why = whyNot(t, outcome, tested);
     if (why !== undefined) return fail('test', why);
 
@@ -365,6 +373,7 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     // Checks everything again: the owner was away for up to SIGN_IN_MS.
     const result = registry.saveAccount(accountKey, account, secret, test, revision);
     if (!result.ok) {
+      logFailure('stale');
       const { errors } = result;
       // The page of an account that is gone says so by itself.
       if (errors.key === 'invalid') return c.redirect(accountPath(accountKey), 303);
@@ -661,7 +670,10 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
   });
   app.post(CALLBACK_PATH, (c) => {
     // The sign-in under way went with its session, so it has to be started again.
-    if (!openSession(c)) return showSignIn(c, { kind: 'google' }, 422);
+    if (!openSession(c)) {
+      log({ event: 'google_sign_in_failed', target: null, reason: 'session' });
+      return showSignIn(c, { kind: 'google' }, 422);
+    }
     return google === undefined ? c.redirect('/', 303) : finishSignIn(c, google);
   });
 

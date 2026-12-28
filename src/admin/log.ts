@@ -21,7 +21,7 @@ export interface AdminChangeRecord {
 /** A sign-in to an account with Google that saved nothing (D90). Never a code, a token or an address. */
 export interface AdminGoogleRecord {
   event: 'google_sign_in_failed';
-  /** The internal key of the account; null for a new one, or if no sign-in was under way. */
+  /** The internal key of the account; null for a new one, or if it is not known which it was. */
   target: string | null;
   reason:
     | GoogleErrorReason
@@ -31,7 +31,11 @@ export interface AdminGoogleRecord {
     | 'denied'
     | 'other_account'
     /** The mail servers did not take the new token, or did not answer. */
-    | 'test';
+    | 'test'
+    /** The browser had no session when it came back, or lost it while the server worked. */
+    | 'session'
+    /** The Registry refused the save: what the sign-in was started with no longer holds. */
+    | 'stale';
 }
 
 export type AdminLogRecord = AdminAuthRecord | AdminChangeRecord | AdminGoogleRecord;
