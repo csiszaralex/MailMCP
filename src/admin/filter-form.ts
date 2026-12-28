@@ -3,12 +3,12 @@ import { parseJsonText } from '../boundary.js';
 import type { FilterInput } from '../config/registry.js';
 import { missingNames } from '../filter/labels.js';
 import {
-  conditionFits,
   filterRuleSchema,
   hidesNearlyAll,
   isEmptyRule,
   MAX_CONDITIONS,
   MAX_VALUE_LENGTH,
+  namesLabel,
   valuesOf,
   type Condition,
   type FilterRule,
@@ -162,9 +162,7 @@ function labelWarning(
   const noun = t.words.noun[gmail ? 'gmail' : 'server'];
   // The very check that closes the account's mail (D108).
   if (missingNames(rule, known).length > 0) return t.gone(noun);
-  const isExact = condition.rel === 'is' || condition.rel === 'isnot';
-  const positive: Condition = { ...condition, rel: isExact ? 'is' : 'has' };
-  return known.some((name) => conditionFits(positive, [name])) ? undefined : t.noMatch(noun);
+  return known.some((name) => namesLabel(condition, name)) ? undefined : t.noMatch(noun);
 }
 
 /** Only the shape and the relations count for hidesNearlyAll, so any days will do. */

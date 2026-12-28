@@ -1,5 +1,5 @@
-import { conditionFits, fits, fold, labelConditions, valuesOf } from './rule.js';
-import type { Condition, FilterRule } from './rule.js';
+import { fits, fold, isExact, labelConditions, namesLabel, valuesOf } from './rule.js';
+import type { FilterRule } from './rule.js';
 
 // The one set of label names a filter is written and matched in (D119).
 
@@ -46,8 +46,6 @@ export function gmailLabels(
   return [...new Set([...names, ...mailboxLabels(openedMailbox)])];
 }
 
-const isExact = (rel: Condition['rel']): boolean => rel === 'is' || rel === 'isnot';
-
 /**
  * The names a filter may use for these existing labels or folders, for `missingNames`. Gmail's
  * system mailboxes go by their system name only: no message carries their path as a label.
@@ -73,12 +71,7 @@ export function missingNames(rule: FilterRule, known: readonly string[]): string
 
 /** Whether a label condition of any rule, negated or not, names this label (D109). */
 export function matchesAnyRule(rules: readonly FilterRule[], name: string): boolean {
-  const named = (c: Condition): boolean => {
-    if (c.field !== 'label') return false;
-    const hit = conditionFits(c, [name]);
-    return c.rel === 'hasnot' || c.rel === 'isnot' ? !hit : hit;
-  };
-  return rules.some((rule) => labelConditions(rule).some(named));
+  return rules.some((rule) => labelConditions(rule).some((c) => namesLabel(c, name)));
 }
 
 /** The part before the first * of every exact name in the rules. */
