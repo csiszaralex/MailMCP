@@ -122,6 +122,7 @@ const render = (
     clients: grants,
     now,
     google: false,
+    seenNames: new Map(),
   });
 
 const grant = (overrides: Partial<GrantRow> = {}): GrantRow => ({

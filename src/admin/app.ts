@@ -16,6 +16,7 @@ import {
 } from '../config/registry.js';
 import { effectiveLevel } from '../config/levels.js';
 import type { FilterIndex, IndexState } from '../filter/index-builder.js';
+import type { SeenLabels } from '../filter/seen-labels.js';
 import { isEmptyRule } from '../filter/rule.js';
 import { GoogleError, sameMailbox, type GoogleSignIn } from '../google/oauth.js';
 import { BUILT_IN_ENDPOINT_KEY, type Endpoint } from '../config/snapshot.js';
@@ -87,6 +88,7 @@ export interface AdminDeps {
   google: GoogleSignInClient | undefined;
   filterIndex: Pick<FilterIndex, 'state'>;
   labelsOf: LabelLister;
+  seenLabels: Pick<SeenLabels, 'of'>;
   behindProxy: boolean;
   /** The connection's peer address; injected so tests need no real Node server. */
   remoteAddress: (c: Context) => string | undefined;
@@ -696,7 +698,10 @@ export function createAdminApp(deps: AdminDeps): Hono<AdminEnv> {
     if (isGoogleSetUp && snapshot.accounts.some(({ signInNeeded }) => signInNeeded)) {
       c.var.page.hasGoogleButton = true;
     }
-    const view = { snapshot, clients, now: deps.clock(), google: isGoogleSetUp };
+    const seenNames = new Map(
+      [...snapshot.mailAccounts].map(([key, account]) => [key, deps.seenLabels.of(account)]),
+    );
+    const view = { snapshot, clients, now: deps.clock(), google: isGoogleSetUp, seenNames };
     return show(c, (ctx) => overviewPage(ctx, view));
   });
 

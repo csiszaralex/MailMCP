@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import type { ListResponse } from 'imapflow';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { filterInput, filterNotes, readFilter } from '../../src/admin/filter-form.js';
@@ -386,6 +387,69 @@ describe('the overview', () => {
   });
 });
 
+describe('the overview and a filter that closes the account', () => {
+  const LABELLED = stringify(hiding(labelled('is', 'Bank')));
+  const part = (page: string, name: string): string =>
+    new RegExp(`<t[dh][^>]*data-part="${name}"[\\s\\S]*?</t[dh]>`).exec(page)?.[0] ?? '';
+  const see = (names: string[] | null): void => {
+    const mail = test.main.registry.current().mailAccounts.get('a');
+    if (mail === undefined) throw new Error('no account a');
+    test.seenLabels.note(mail, names);
+  };
+  const link = (href: string): string => `<a href="${href}">${t.filterBroken}</a>`;
+
+  it('warns at the account and in every cell, until the name is there again', async () => {
+    store(LABELLED);
+    // Nobody asked the mail server yet.
+    expect(await get('/')).not.toContain(t.filterBroken);
+    see(['INBOX', 'Money']);
+    let page = await get('/');
+    expect(part(page, 'head-a')).toContain(link('/accounts/a#filter'));
+    for (const name of ['all-a', 'cell-key-a:a']) {
+      expect(part(page, name)).toContain('class="filtered warned"');
+      expect(part(page, name)).toContain(t.gone('mappa'));
+    }
+    expect(part(page, 'head-b')).not.toContain(t.filterBroken);
+    see(['INBOX', 'Bank']);
+    page = await get('/');
+    expect(page).not.toContain(t.filterBroken);
+    expect(page).not.toContain('filtered warned');
+  });
+
+  it('leads to the filter that is broken, not to a good one', async () => {
+    see(['INBOX']);
+    store(JSON_RULE, LABELLED);
+    let page = await get('/');
+    expect(part(page, 'head-a')).toContain(link('/endpoints/key-a#filter-a'));
+    expect(part(page, 'cell-key-a:a')).toContain('href="/endpoints/key-a#filter-a"');
+    expect(part(page, 'all-a')).not.toContain('warned');
+    store(LABELLED, JSON_RULE);
+    page = await get('/');
+    expect(part(page, 'head-a')).toContain(link('/accounts/a#filter'));
+    expect(part(page, 'cell-key-a:a')).toContain('href="/accounts/a#filter"');
+  });
+
+  it('warns about an unreadable filter and a Gmail account of another kind', async () => {
+    store(BROKEN_JSON);
+    expect(part(await get('/'), 'head-a')).toContain(t.filterBroken);
+    store(LABELLED);
+    see(null);
+    const page = await get('/');
+    expect(part(page, 'head-a')).toContain(t.filterBroken);
+    expect(part(page, 'all-a')).toContain(t.filterNeedsGmail);
+    // A rule about no folder works there.
+    store(JSON_RULE);
+    expect(await get('/')).not.toContain(t.filterBroken);
+  });
+
+  it('says nothing about the filter of an endpoint without access', async () => {
+    see(['INBOX']);
+    store(null, LABELLED);
+    test.main.registry.setAccess('key-a', 'a', null);
+    expect(await get('/')).not.toContain(t.filterBroken);
+  });
+});
+
 describe('the preview', () => {
   const ask = async (form: Form): Promise<object> => {
     const response = await post('/filter/preview', form);
@@ -500,8 +564,10 @@ describe('the list of labels', () => {
       path,
       flags: new Set(flags),
     });
+    const seen = new SeenLabels();
     const client: Partial<ImapClient> = {
       usable: true,
+      capabilities: new Map(),
       on: () => undefined,
       logout: () => Promise.resolve(),
       list: () =>
@@ -512,7 +578,7 @@ describe('the list of labels', () => {
           folder('Bank'),
         ] as ListResponse[]),
     };
-    const list = labelLister(new ImapPool(() => Promise.resolve(client as ImapClient)));
+    const list = labelLister(new ImapPool(() => Promise.resolve(client as ImapClient)), seen);
     expect(await list(testAccount({ key: 's', connectionKey: 's' }))).toEqual([
       'INBOX',
       '[Gmail]/Sent Mail',
@@ -522,16 +588,24 @@ describe('the list of labels', () => {
     expect(gmail).toEqual(expect.arrayContaining(['INBOX', 'SENT', 'TRASH', 'Bank']));
     expect(gmail?.filter((name) => name === 'INBOX')).toHaveLength(1);
     expect(gmail?.some((name) => name.startsWith('['))).toBe(false);
+    expect(seen.of(testAccount({ key: 's', connectionKey: 's' }))).toContain('Bank');
   });
 
   it('is null when the login fails or the server does not answer in time', async () => {
-    const failing = labelLister(new ImapPool(() => Promise.reject(new Error('invented'))));
+    const seen = new SeenLabels();
+    const failing = labelLister(new ImapPool(() => Promise.reject(new Error('invented'))), seen);
     expect(await failing(testAccount())).toBeNull();
     vi.useFakeTimers();
-    const silent = labelLister(new ImapPool(() => new Promise<ImapClient>(() => undefined)), 1000);
+    const silent = labelLister(
+      new ImapPool(() => new Promise<ImapClient>(() => undefined)),
+      seen,
+      1000,
+    );
     const answer = silent(testAccount());
     await vi.advanceTimersByTimeAsync(1000);
     expect(await answer).toBeNull();
+    // An answer that did not come says nothing about the names.
+    expect(seen.of(testAccount())).toBeUndefined();
   });
 });
 

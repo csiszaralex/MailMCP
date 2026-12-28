@@ -272,6 +272,10 @@ export const hu = {
     'A szűrő nem készült el, ezért a keresés nem működik ezen a fiókon. A szerver újra próbálja.',
   filterUnreadable:
     'A mentett szűrő nem olvasható, ezért ez a fiók itt most nem elérhető. Írd meg újra.',
+  /** Under the account on the overview. */
+  filterBroken: 'A szűrő hibás',
+  filterNeedsGmail:
+    'Mappára szóló szűrő ennél a fióknál csak Gmail típussal működik. Amíg nem javítod, a fiók levelei itt nem érhetők el.',
   filterRewrite: 'Szűrő újraírása',
   filterKept: 'A szűrő megmarad, és újra él, ha hozzáférést adsz.',
   filterNoJs: 'A szűrő szerkesztéséhez JavaScript kell.',

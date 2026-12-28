@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
@@ -73,6 +74,7 @@ beforeEach(async () => {
     new OwnDrafts(main.db, main.now),
     main.now,
     noIndex,
+    new SeenLabels(),
   );
   main.registry.onChange((change) => {
     for (const key of goneConnectionKeys(change.previous, change.current)) pool.retire(key);

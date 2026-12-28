@@ -249,6 +249,9 @@ export const en: typeof hu = {
     'The filter could not be prepared, so searching does not work on this account. The server will try again.',
   filterUnreadable:
     'The saved filter cannot be read, so this account cannot be reached here now. Write it again.',
+  filterBroken: 'broken filter',
+  filterNeedsGmail:
+    'A filter on folders works for this account only when its type is Gmail. Until you fix it, the mail of this account cannot be reached here.',
   filterRewrite: 'Rewrite filter',
   filterKept: 'The filter stays, and applies again once you give access.',
   filterNoJs: 'Editing the filter needs JavaScript.',

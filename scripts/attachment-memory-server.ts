@@ -2,6 +2,7 @@ import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import type { Hono } from 'hono';
 import { MCP_PATH, resourceUrl } from '../src/auth/resources.js';
+import { SeenLabels } from '../src/filter/seen-labels.js';
 import { ImapPool } from '../src/imap/pool.js';
 import { stderrLogger } from '../src/log.js';
 import { mailAccess } from '../src/mail/access.js';
@@ -51,6 +52,7 @@ const depsFor = mailAccess(
   new OwnDrafts(openCurrent(), Date.now),
   Date.now,
   noIndex,
+  new SeenLabels(),
 );
 
 function memory(): Memory {

@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import { inspect } from 'node:util';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchAccounts } from '../../src/aggregate/search.js';
@@ -82,6 +83,7 @@ beforeEach(() => {
     new OwnDrafts(main.db, main.now),
     main.now,
     noIndex,
+    new SeenLabels(),
   );
 });
 

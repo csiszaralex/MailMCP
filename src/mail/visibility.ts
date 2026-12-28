@@ -2,8 +2,9 @@ import type { FetchMessageObject, FetchQueryObject, ListResponse } from 'imapflo
 import type { AccountFilter } from '../config/snapshot.js';
 import type { Account } from '../config/types.js';
 import { MailError } from '../errors.js';
-import { GMAIL_SYSTEM, knownNames, missingNames, touchesRules } from '../filter/labels.js';
+import { GMAIL_SYSTEM, missingNames, touchesRules } from '../filter/labels.js';
 import { passes, type FilterRule, type MessageFacts } from '../filter/rule.js';
+import { namesListed, type SeenLabels } from '../filter/seen-labels.js';
 import type { ImapClient } from '../imap/client.js';
 import { unknownMailbox, type OpenMailbox } from '../imap/mailbox-lock.js';
 import { listedFolders, mailFolders, openedPath } from '../imap/mailboxes.js';
@@ -134,6 +135,8 @@ export interface VisibilityDeps {
   allFilters: AccountFilter;
   drafts: DraftOwners;
   clock: () => number;
+  /** Told every list of names a rule was held against, for the admin's overview. */
+  seen: Pick<SeenLabels, 'note'>;
 }
 
 /** `unfiltered` unless the account has a filter somewhere. */
@@ -227,10 +230,11 @@ class FilteredVisibility implements Visibility {
     rules: readonly FilterRule[],
     listed: readonly ListResponse[],
   ): void {
-    // Gmail set up as another server: a mail in the inbox can carry the label that is to be hidden.
-    if (!this.#gmail && client.capabilities.has('X-GM-EXT-1')) throw filterBroken();
-    const known = knownNames(mailFolders(listed), this.#gmail);
-    if (rules.some((rule) => missingNames(rule, known).length > 0)) throw filterBroken();
+    const known = namesListed(client, this.#gmail, listed);
+    this.deps.seen.note(this.deps.account, known);
+    if (known === null || rules.some((rule) => missingNames(rule, known).length > 0)) {
+      throw filterBroken();
+    }
   }
 
   /** The opened folder as the full LIST shows it, after every check on it; undefined if no rule asks. */

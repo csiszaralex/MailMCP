@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import { describe, expect, it, vi } from 'vitest';
 import { buildSnapshot, type Endpoint, type Snapshot } from '../../src/config/snapshot.js';
 import type { Account } from '../../src/config/types.js';
@@ -40,6 +41,7 @@ function setup(
     new OwnDrafts(openCurrent(), Date.now),
     Date.now,
     noIndex,
+    new SeenLabels(),
   );
   /** The access of the built-in endpoint. */
   const depsOf = (snapshot: Snapshot) => depsFor(snapshot, endpointOf(snapshot, '/mcp'));

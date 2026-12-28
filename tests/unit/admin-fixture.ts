@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import type { AdminLogRecord } from '../../src/admin/log.js';
 import { createAdminApp } from '../../src/admin/app.js';
 import type { CredentialChecker } from '../../src/auth/credentials.js';
@@ -58,6 +59,8 @@ export interface AdminTest {
   credentials: CredentialChecker;
   tester: FakeTester;
   filters: FakeFilters;
+  /** What the mail layer would tell of the labels it saw. */
+  seenLabels: SeenLabels;
   records: AdminLogRecord[];
   httpErrors: HttpErrorRecord[];
   /** What GoogleTokens logged. */
@@ -133,6 +136,7 @@ export function createAdminTest(
     listed: [],
     labels: () => null,
   };
+  const seenLabels = new SeenLabels();
   let ip = CLIENT_IP;
   const googleTokens = new GoogleTokens({
     oauth: own.oauth,
@@ -167,6 +171,7 @@ export function createAdminTest(
       filters.listed.push(account);
       return filters.labels();
     },
+    seenLabels,
     behindProxy,
     remoteAddress: () => ip,
     log: (record) => {
@@ -203,6 +208,7 @@ export function createAdminTest(
     credentials,
     tester,
     filters,
+    seenLabels,
     records,
     httpErrors,
     googleRecords,
