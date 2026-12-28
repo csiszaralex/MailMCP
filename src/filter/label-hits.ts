@@ -41,10 +41,11 @@ const SYSTEM_SEARCH = new Map([
 const SYSTEM_NAMES = new Set(GMAIL_SYSTEM.values());
 
 /**
- * X-GM-RAW is a query language, and the names come from the server. A name with any kind of quote
- * could end the quoted part; symbols and invisible characters may not be searched as they are.
+ * The characters of the names for which a label search was measured to find exactly the mails that
+ * carry the label. Only these are trusted: where the search misses a mail, the count of a search
+ * would tell the AI word by word what that hidden mail holds. Extend it by measured characters only.
  */
-const UNSEARCHABLE = /["\\\p{C}\p{Pi}\p{Pf}\p{So}„‚＂″]/u;
+const SEARCHABLE = /^[\p{Script=Latin}\d/-]+$/u;
 
 /**
  * Names with the same key count as ones that a Gmail search may not tell apart. Which it does tell
@@ -70,7 +71,7 @@ function searchableNames(condition: Condition, known: readonly string[]): string
   const exact = meant.every(
     (name) =>
       SYSTEM_NAMES.has(name) ||
-      (!UNSEARCHABLE.test(name) && searchKey(name) !== '' && !keys.has(searchKey(name))),
+      (SEARCHABLE.test(name) && searchKey(name) !== '' && !keys.has(searchKey(name))),
   );
   return exact ? meant : null;
 }
