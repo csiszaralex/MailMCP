@@ -11,6 +11,7 @@ import {
   NO_FILTER,
   readFilter,
   sentenceOf,
+  type OutlinePart,
   type FilterDraft,
 } from '../filter-form.js';
 import type { Texts } from '../texts/index.js';
@@ -33,6 +34,8 @@ export interface FilterEditor {
   state: IndexState | undefined;
   /** Who sees the drafts, which differs between the account and the endpoint. */
   drafts: string;
+  /** The same under a condition that hides new mail. */
+  newDrafts: string;
 }
 
 /** Whether the text of a stored filter is there but cannot be read (D110). */
@@ -88,6 +91,7 @@ export function filterEditor(t: Texts, editor: FilterEditor): SafeHtml {
     data-value="${value}"
     data-rule="${JSON.stringify(draft)}"
     data-notes="${JSON.stringify(notes)}"
+    data-new-drafts="${editor.newDrafts}"
     ${isSet && html`data-filtered`}
     ${isWrong && html`data-wrong`}
     ${unreadable && html`data-unreadable`}
@@ -113,10 +117,11 @@ export function filterEditor(t: Texts, editor: FilterEditor): SafeHtml {
           ${half(t, 'show')}${half(t, 'hide')}
           <div class="sentence">
             <h4>${t.summary}</h4>
-            <p aria-live="polite" data-sentence>${notes.sentence}</p>
+            <div aria-live="polite" data-outline>${outline(notes.outline)}</div>
           </div>
           <ul class="hint rules">
             <li>${t.filterAiReads}</li>
+            <li>${t.filterGroup}</li>
             <li>${t.filterStar}</li>
             <li>${t.filterValues}</li>
             <li>${t.filterAddress}</li>
@@ -129,6 +134,24 @@ export function filterEditor(t: Texts, editor: FilterEditor): SafeHtml {
     ${read.kind === 'damaged' && fieldError(name, t.eBroken)}
     ${!isTyped && state !== undefined && stateLine(t, state)}
   </div>`;
+}
+
+/** filter.js makes the same after a change. */
+function outline(parts: readonly OutlinePart[]): SafeHtml[] {
+  const list = (items: OutlinePart['items']): SafeHtml =>
+    html`<ul>
+      ${items.map(
+        ({ join, text, items: inner }) =>
+          html`<li>
+            ${join !== undefined && html`<b>${join}</b> `}${text}${inner !== undefined && list(inner)}
+          </li>`,
+      )}
+    </ul>`;
+  return parts.map(
+    ({ lead, items }) =>
+      html`<p>${lead}</p>
+        ${items.length > 0 && list(items)}`,
+  );
 }
 
 function half(t: Texts, name: 'show' | 'hide'): SafeHtml {
@@ -156,8 +179,6 @@ function stateLine(t: Texts, state: IndexState): SafeHtml {
 
 const FIELDS = ['from', 'to', 'subject', 'label', 'attach', 'date'] as const;
 type Field = (typeof FIELDS)[number];
-/** A new line starts without a field: a preselected one is easily saved by mistake. */
-const LINES = ['none', ...FIELDS] as const;
 const TEXT_RELS = ['has', 'hasnot', 'is', 'isnot'] as const;
 const RELS = {
   from: TEXT_RELS,
@@ -190,49 +211,48 @@ export function filterParts(t: Texts): SafeHtml {
         </div>
         <div class="items"></div>
         <div class="adds">
-          <button
-            type="button"
-            class="btn small"
-            data-add="condition"
-            aria-label="${t.addConditionAria}"
-          >
+          <button type="button" class="btn small" data-add aria-label="${t.addConditionAria}">
             ${icon('plus')}${t.addCondition}</button
-          ><button type="button" class="btn small" data-add="group" aria-label="${t.addGroupAria}">
-            ${icon('plus')}${t.addGroup}</button
           ><button type="button" class="btn small" data-remove>${icon('x')}${t.removeGroup}</button>
         </div>
       </div>
     </template>
-    ${LINES.map((field) => html`<template id="new-${field}">${line(t, field)}</template>`)}`;
+    ${FIELDS.map((field) => html`<template id="new-${field}">${line(t, field)}</template>`)}`;
 }
 
-function relationInput(t: Texts, field: Field): SafeHtml {
+function line(t: Texts, field: Field): SafeHtml {
   // A name is mostly chosen whole from the list; elsewhere a part is the usual.
   const chosen = field === 'label' ? 'is' : RELS[field][0];
-  return field === 'attach'
-    ? segments('relation', {
-        options: RELS.attach.map((rel) => [rel, t.rels[rel]]),
-        chosen,
-        label: t.relAria,
-      })
-    : html`<select data-relation aria-label="${t.relAria}">
-        ${RELS[field].map(
-          (rel) =>
-            html`<option
-              value="${rel}"
-              ${rel === chosen && html`selected`}
-              ${field === 'label' && (rel === 'is' || rel === 'isnot') && html`data-list`}
-            >
-              ${t.rels[rel]}
-            </option>`,
-        )}
-      </select>`;
-}
-
-function line(t: Texts, field: (typeof LINES)[number]): SafeHtml {
+  const relation =
+    field === 'attach'
+      ? segments('relation', {
+          options: RELS.attach.map((rel) => [rel, t.rels[rel]]),
+          chosen,
+          label: t.relAria,
+        })
+      : html`<select data-relation aria-label="${t.relAria}">
+          ${RELS[field].map(
+            (rel) =>
+              html`<option
+                value="${rel}"
+                ${rel === chosen && html`selected`}
+                ${field === 'label' && (rel === 'is' || rel === 'isnot') && html`data-list`}
+              >
+                ${t.rels[rel]}
+              </option>`,
+          )}
+        </select>`;
   return html`<div class="cond" data-cond>
-    <select data-field aria-label="${t.fieldAria}">
-      ${field === 'none' && html`<option value="none" selected>${t.pickField}</option>`}${FIELDS.map(
+    <button
+      type="button"
+      class="btn icononly small grip"
+      data-grip
+      aria-label="${t.moveCondition}"
+      title="${t.moveCondition}"
+    >
+      ${icon('grip')}</button
+    ><select data-field aria-label="${t.fieldAria}">
+      ${FIELDS.map(
         (one) =>
           html`<option
             value="${one}"
@@ -242,7 +262,7 @@ function line(t: Texts, field: (typeof LINES)[number]): SafeHtml {
             ${one === 'label' ? t.labelName.gmail : t.fields[one]}
           </option>`,
       )}</select
-    >${field !== 'none' && html`${relationInput(t, field)}${valueInput(t, field)}`}<button
+    >${relation}${valueInput(t, field)}<button
       type="button"
       class="btn icononly small remove"
       data-remove
@@ -254,6 +274,7 @@ function line(t: Texts, field: (typeof LINES)[number]): SafeHtml {
     <p class="error" data-error hidden>${icon('warn')}<span></span></p>
     <p class="caution" data-warning hidden>${icon('warn')}<span></span></p>
     <p class="hint" data-no-list hidden>${t.noList}</p>
+    <p class="hint" data-new-drafts hidden></p>
   </div>`;
 }
 
@@ -271,13 +292,15 @@ function valueInput(t: Texts, field: Field): SafeHtml | false {
       />${t.days}</span
     >`;
   }
-  return html`<input
+  // It grows with a long list, so that the whole of it can be read.
+  return html`<textarea
     data-value
+    rows="1"
     aria-label="${t.valueAria}"
     placeholder="${t.placeholders[field]}"
     autocomplete="off"
     spellcheck="false"
-  />`;
+  ></textarea>`;
 }
 
 export interface FilterMark {

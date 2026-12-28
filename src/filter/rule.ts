@@ -67,6 +67,14 @@ export function valuesOf({ field, rel, value }: TextCondition): string[] {
   return parts.map((part) => part.trim()).filter((part) => part !== '');
 }
 
+/** The same alternatives written evenly. An exact label stays as it is: its spaces may count. */
+export function tidyValue(condition: TextCondition): string {
+  if (condition.field === 'label' && isExact(condition.rel)) return condition.value;
+  const tidy = valuesOf(condition).join(', ');
+  // The added spaces must not make a good value too long.
+  return tidy.length <= MAX_VALUE_LENGTH ? tidy : condition.value;
+}
+
 const FULL_ADDRESS = /^[^@]+@[^@]+$/;
 
 /** Refuses a value that would match nothing, or everything, by mistake. */

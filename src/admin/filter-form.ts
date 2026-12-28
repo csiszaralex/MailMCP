@@ -9,6 +9,7 @@ import {
   MAX_CONDITIONS,
   MAX_VALUE_LENGTH,
   namesLabel,
+  tidyValue,
   valuesOf,
   type Condition,
   type FilterRule,
@@ -35,8 +36,6 @@ const conditionSchema = z.union([
     value: z.string(),
   }),
   z.strictObject({ field: z.literal('attach'), rel: z.enum(['yes', 'no']) }),
-  // A new line whose field is still to be chosen; it cannot be saved.
-  z.strictObject({ field: z.literal('none') }),
   z.strictObject({
     field: z.literal('date'),
     rel: z.enum(['older', 'newer']),
@@ -84,8 +83,20 @@ export function filterInput(text: string | undefined): FilterInput | undefined {
   const read = readFilter(text);
   if (read.kind === 'keep') return 'keep';
   if (read.kind === 'damaged') return undefined;
-  const rule = filterRuleSchema.safeParse(read.draft).data;
+  const rule = filterRuleSchema.safeParse(tidyDraft(read.draft)).data;
   return rule !== undefined && isEmptyRule(rule) ? null : rule;
+}
+
+function tidyDraft({ show, hide }: FilterDraft): FilterDraft {
+  const line = (c: DraftCondition): DraftCondition =>
+    'value' in c ? { ...c, value: tidyValue(c) } : c;
+  const half = ({ op, items }: DraftHalf): DraftHalf => ({
+    op,
+    items: items.map((item) =>
+      'items' in item ? { op: item.op, items: item.items.map(line) } : line(item),
+    ),
+  });
+  return { show: half(show), hide: half(hide) };
 }
 
 interface Line {
@@ -117,7 +128,6 @@ const DOMAIN = /^@?([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i;
 
 /** Why filterRuleSchema refuses a condition; undefined if it does not. */
 function faultOf(t: Texts, condition: DraftCondition): string | undefined {
-  if (condition.field === 'none') return t.eNoField;
   if (isGood(condition)) return undefined;
   if (condition.field === 'date') return t.eDays;
   if (condition.field === 'attach') return t.errors.invalid.filter;
@@ -168,12 +178,9 @@ function labelWarning(
   return known.some((name) => namesLabel(condition, name)) ? undefined : t.noMatch(noun);
 }
 
-/** Only the shape and the negations count for hidesNearlyAll, so any days and any field will do. */
+/** Only the shape and the relations count for hidesNearlyAll, so any days will do. */
 function shapeOf(half: DraftHalf): Group {
-  const plain = (c: DraftCondition): Condition => {
-    if (c.field === 'none') return { field: 'attach', rel: 'yes' };
-    return c.field === 'date' ? { ...c, days: 1 } : c;
-  };
+  const plain = (c: DraftCondition): Condition => (c.field === 'date' ? { ...c, days: 1 } : c);
   return {
     op: half.op,
     items: half.items.map((item) =>
@@ -182,9 +189,23 @@ function shapeOf(half: DraftHalf): Group {
   };
 }
 
+interface OutlineLine {
+  /** Between it and the line before it. */
+  join?: string;
+  text: string;
+}
+export interface OutlinePart {
+  lead: string;
+  items: (OutlineLine & { items?: OutlineLine[] })[];
+}
+
 /** What the page says about a filter. The keys are the places of the lines, or a half. */
 export interface FilterNotes {
   sentence: string;
+  /** The sentence as a list, for the open editor. */
+  outline: OutlinePart[];
+  /** The values that are written unevenly, as they should be. */
+  tidied: Record<string, string>;
   errors: Record<string, string>;
   warnings: Record<string, string>;
 }
@@ -197,26 +218,39 @@ export function filterNotes(
   known: readonly string[] | null,
 ): FilterNotes {
   const warnings: [string, string][] = [];
+  const tidied: [string, string][] = [];
   for (const { at, condition } of HALVES.flatMap((name) => linesOf(name, draft[name]))) {
+    const tidy = 'value' in condition ? tidyValue(condition) : '';
+    if (tidy !== '' && 'value' in condition && tidy !== condition.value) tidied.push([at, tidy]);
     const warning = known === null ? undefined : labelWarning(t, gmail, condition, known);
     if (warning !== undefined) warnings.push([at, warning]);
   }
   if (hidesNearlyAll(shapeOf(draft.hide))) warnings.push(['hide', t.nearlyAll]);
   return {
     sentence: sentenceOf(t, gmail, draft),
+    outline: outlineOf(t, gmail, draft),
+    tidied: Object.fromEntries(tidied),
     errors: faultsOf(t, draft),
     warnings: Object.fromEntries(warnings),
   };
 }
 
-function conditionText(t: Texts, gmail: boolean, c: DraftCondition): string {
+type JoinValues = (values: readonly string[]) => string;
+/** On one line, where another "or" would be lost among those between the conditions. */
+const withSlashes: JoinValues = (values) => values.join(' / ');
+
+function conditionText(
+  t: Texts,
+  gmail: boolean,
+  c: DraftCondition,
+  joinValues = withSlashes,
+): string {
   const { words } = t;
-  if (c.field === 'none') return words.missing;
   if (c.field === 'attach') return words.attach[c.rel];
   if (c.field === 'date') return words.date[c.rel](String(c.days).trim() || words.missing);
   const isPeople = c.field === 'from' || c.field === 'to';
   const values = valuesOf(c).map((value) => (isPeople ? value : words.quote(value)));
-  const text = values.join(' / ') || words.missing;
+  const text = joinValues(values) || words.missing;
   if (c.field === 'label') return words.labels[gmail ? 'gmail' : 'server'][c.rel](text);
   return words[c.field][c.rel](text);
 }
@@ -238,8 +272,41 @@ function halfText(t: Texts, gmail: boolean, { op, items }: DraftHalf): string {
 
 /** The filter in the owner's language; describeRule in rule.ts has the text for the AI. */
 export function sentenceOf(t: Texts, gmail: boolean, filter: FilterDraft | FilterRule): string {
+  const { words } = t;
   const show = halfText(t, gmail, filter.show);
   const hide = halfText(t, gmail, filter.hide);
-  if (show === '') return hide === '' ? t.words.neither : t.words.hideOnly(hide);
-  return hide === '' ? t.words.showOnly(show) : t.words.both(show, hide);
+  if (show === '') return hide === '' ? words.neither : `${words.allBut} ${hide}.`;
+  const only = `${words.only} ${show}.`;
+  return hide === '' ? only : `${only} ${words.butNot} ${hide}.`;
+}
+
+function outlineOf(t: Texts, gmail: boolean, { show, hide }: FilterDraft): OutlinePart[] {
+  const { words } = t;
+  const orValues: JoinValues = (values) =>
+    values.length < 2
+      ? values.join('')
+      : `${values.slice(0, -1).join(', ')} ${words.or} ${values.at(-1) ?? ''}`;
+  const joined = <T extends OutlineLine>(op: 'and' | 'or', lines: T[]): T[] =>
+    lines.map((line, i) => (i === 0 ? line : { ...line, join: words[op].toUpperCase() }));
+  const lineOf = (c: DraftCondition): OutlineLine => ({
+    text: conditionText(t, gmail, c, orValues),
+  });
+  const itemsOf = ({ op, items }: DraftHalf): OutlinePart['items'] =>
+    joined(
+      op,
+      items.flatMap((item): OutlinePart['items'] => {
+        if (!('items' in item)) return [lineOf(item)];
+        const lines = item.items.map(lineOf);
+        if (lines.length < 2) return lines;
+        return [{ text: words.group[item.op], items: joined(item.op, lines) }];
+      }),
+    );
+  const shown = itemsOf(show);
+  const hidden = itemsOf(hide);
+  const parts: OutlinePart[] = [];
+  if (shown.length > 0) parts.push({ lead: words.only, items: shown });
+  if (hidden.length > 0) {
+    parts.push({ lead: shown.length > 0 ? words.butNot : words.allBut, items: hidden });
+  }
+  return parts.length > 0 ? parts : [{ lead: words.neither, items: [] }];
 }

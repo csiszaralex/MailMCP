@@ -463,6 +463,8 @@ describe('the preview', () => {
     const filter = typed({ field: 'date', rel: 'newer', days: '7' });
     expect(await ask({ filter, account: 'a' })).toEqual({
       sentence: 'Minden látszik, kivéve: 7 napnál újabb.',
+      outline: [{ lead: 'Minden látszik, kivéve:', items: [{ text: '7 napnál újabb' }] }],
+      tidied: {},
       errors: {},
       warnings: {},
     });
@@ -629,7 +631,6 @@ describe('reading and wording a typed filter', () => {
     [{ field: 'subject', rel: 'is', value: 'x, **' }, t.eOnlyStar],
     [{ field: 'subject', rel: 'is', value: 'x'.repeat(501) }, t.eLong],
     [{ field: 'date', rel: 'older', days: '' }, t.eDays],
-    [{ field: 'none' }, t.eNoField],
     [{ field: 'date', rel: 'older', days: '0' }, t.eDays],
     [{ field: 'date', rel: 'older', days: '10000' }, t.eDays],
     [{ field: 'date', rel: 'older', days: '1.5' }, t.eDays],
@@ -646,19 +647,6 @@ describe('reading and wording a typed filter', () => {
     expect(filterInput(undefined)).toBe('keep');
     expect(filterInput('keep')).toBe('keep');
     expect(filterInput('null')).toBeUndefined();
-  });
-
-  it('shows a line without a field in the sentence, and gives it back after a refused save', async () => {
-    const text = typed(labelled('is', 'Bank'), { field: 'none' });
-    expect(notesOf(text).sentence).toBe('Minden látszik, kivéve: a mappa „Bank” vagy ?.');
-    const form = await open('/accounts/a');
-    const page = await refused('/accounts/a', { ...form, filter: text });
-    expect(problem(page)).toContain(t.eNoField);
-    expect(JSON.parse(editor(page, 'filter').rule)).toEqual(JSON.parse(text));
-    expect(account('a')?.filter).toBeNull();
-    // Only the line that is still without one offers it.
-    expect(page.split('<option value="none"')).toHaveLength(2);
-    expect(page).toMatch(/<template id="new-none">[^]*?<option value="none" selected>/);
   });
 
   it('says a rule with groups in one sentence', () => {
@@ -680,6 +668,59 @@ describe('reading and wording a typed filter', () => {
     };
     expect(notesOf(rule).sentence).toBe(
       'Csak ez látszik: (a feladó *@billing.example / tax@office.example és van melléklete) vagy a mappa „Számlák, régi”. Ebből is rejtve marad: a tárgyban szerepel: „bér” / „$& jegyzék”.',
+    );
+  });
+
+  it('gives the same as a list with the joins apart, for the open editor', () => {
+    const rule: FilterRule = {
+      show: {
+        op: 'or',
+        items: [
+          { field: 'from', rel: 'is', value: 'a@x.example, b@x.example,c@x.example' },
+          {
+            op: 'and',
+            items: [
+              { field: 'attach', rel: 'yes' },
+              { field: 'subject', rel: 'has', value: 'x' },
+            ],
+          },
+        ],
+      },
+      hide: { op: 'or', items: [{ field: 'subject', rel: 'has', value: 'y, z' }] },
+    };
+    expect(notesOf(rule).outline).toEqual([
+      {
+        lead: 'Csak ez látszik:',
+        items: [
+          { text: 'a feladó a@x.example, b@x.example vagy c@x.example' },
+          {
+            join: 'VAGY',
+            text: 'mindegyik igaz:',
+            items: [{ text: 'van melléklete' }, { join: 'ÉS', text: 'a tárgyban szerepel: „x”' }],
+          },
+        ],
+      },
+      { lead: 'Ebből is rejtve marad:', items: [{ text: 'a tárgyban szerepel: „y” vagy „z”' }] },
+    ]);
+    expect(notesOf('').outline).toEqual([{ lead: t.words.neither, items: [] }]);
+    expect(notesOf(hiding(labelled('is', 'x'))).outline).toMatchObject([{ lead: t.words.allBut }]);
+  });
+
+  it('writes a list evenly, but leaves an exact label alone', () => {
+    const uneven = typed(
+      { field: 'from', rel: 'is', value: '   *@x.example ,b@x.example;c@x.example' },
+      { field: 'subject', rel: 'has', value: ' a b ,, c' },
+      labelled('is', ' Work,  old '),
+    );
+    const even = ['*@x.example, b@x.example, c@x.example', 'a b, c', ' Work,  old '];
+    expect(notesOf(uneven).tidied).toEqual({ 'hide-0': even[0], 'hide-1': even[1] });
+    const saved = filterInput(uneven);
+    if (saved === null || saved === undefined || saved === 'keep') throw new Error('not a rule');
+    expect(saved.hide.items.map((item) => ('value' in item ? item.value : ''))).toEqual(even);
+    // 500 characters with the commas alone, more with the spaces.
+    const long = Array.from({ length: 250 }, () => 'x').join(',');
+    expect(filterInput(typed({ field: 'subject', rel: 'has', value: `${long},` }))).toEqual(
+      hiding({ field: 'subject', rel: 'has', value: `${long},` }),
     );
   });
 

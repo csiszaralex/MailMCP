@@ -209,6 +209,7 @@ function grantRows(
             account: account.key,
             state: filterStates.get(account.key),
             drafts: t.filterDrafts,
+            newDrafts: t.newDrafts,
           })}${
             ofAccount !== undefined && html`<p class="hint">${t.accountFilterNote} ${ofAccount}</p>`
           }
