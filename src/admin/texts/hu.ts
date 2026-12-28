@@ -334,6 +334,7 @@ export const hu = {
     subject: 'számla, nyugta',
     label: 'Számlák, Munka/Ügyfelek',
   },
+  pickField: 'Válassz mezőt',
   pickLabel: 'Válassz a listából',
   /** Before the name. */
   missingName: 'Hiányzik',
@@ -394,6 +395,7 @@ export const hu = {
       `Csak ez látszik: ${show}. Ebből is rejtve marad: ${hide}.`,
     neither: 'Minden levél látszik.',
   },
+  eNoField: 'Válaszd ki, mit vizsgáljon, vagy töröld ezt a sort.',
   eAddrList: 'Írj be egy címet, vagy töröld ezt a sort.',
   eAddrOdd: (x: string) => `Ez nem teljes cím: „${x}”. Írj * jelet oda, ahol bármi állhat.`,
   eAddrDomain: (domain: string) => `A domain minden címéhez ezt írd be: *@${domain}`,

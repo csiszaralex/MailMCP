@@ -156,6 +156,8 @@ function stateLine(t: Texts, state: IndexState): SafeHtml {
 
 const FIELDS = ['from', 'to', 'subject', 'label', 'attach', 'date'] as const;
 type Field = (typeof FIELDS)[number];
+/** A new line starts without a field: a preselected one is easily saved by mistake. */
+const LINES = ['none', ...FIELDS] as const;
 const TEXT_RELS = ['has', 'hasnot', 'is', 'isnot'] as const;
 const RELS = {
   from: TEXT_RELS,
@@ -201,34 +203,36 @@ export function filterParts(t: Texts): SafeHtml {
         </div>
       </div>
     </template>
-    ${FIELDS.map((field) => html`<template id="new-${field}">${line(t, field)}</template>`)}`;
+    ${LINES.map((field) => html`<template id="new-${field}">${line(t, field)}</template>`)}`;
 }
 
-function line(t: Texts, field: Field): SafeHtml {
+function relationInput(t: Texts, field: Field): SafeHtml {
   // A name is mostly chosen whole from the list; elsewhere a part is the usual.
   const chosen = field === 'label' ? 'is' : RELS[field][0];
-  const relation =
-    field === 'attach'
-      ? segments('relation', {
-          options: RELS.attach.map((rel) => [rel, t.rels[rel]]),
-          chosen,
-          label: t.relAria,
-        })
-      : html`<select data-relation aria-label="${t.relAria}">
-          ${RELS[field].map(
-            (rel) =>
-              html`<option
-                value="${rel}"
-                ${rel === chosen && html`selected`}
-                ${field === 'label' && (rel === 'is' || rel === 'isnot') && html`data-list`}
-              >
-                ${t.rels[rel]}
-              </option>`,
-          )}
-        </select>`;
+  return field === 'attach'
+    ? segments('relation', {
+        options: RELS.attach.map((rel) => [rel, t.rels[rel]]),
+        chosen,
+        label: t.relAria,
+      })
+    : html`<select data-relation aria-label="${t.relAria}">
+        ${RELS[field].map(
+          (rel) =>
+            html`<option
+              value="${rel}"
+              ${rel === chosen && html`selected`}
+              ${field === 'label' && (rel === 'is' || rel === 'isnot') && html`data-list`}
+            >
+              ${t.rels[rel]}
+            </option>`,
+        )}
+      </select>`;
+}
+
+function line(t: Texts, field: (typeof LINES)[number]): SafeHtml {
   return html`<div class="cond" data-cond>
     <select data-field aria-label="${t.fieldAria}">
-      ${FIELDS.map(
+      ${field === 'none' && html`<option value="none" selected>${t.pickField}</option>`}${FIELDS.map(
         (one) =>
           html`<option
             value="${one}"
@@ -238,7 +242,7 @@ function line(t: Texts, field: Field): SafeHtml {
             ${one === 'label' ? t.labelName.gmail : t.fields[one]}
           </option>`,
       )}</select
-    >${relation}${valueInput(t, field)}<button
+    >${field !== 'none' && html`${relationInput(t, field)}${valueInput(t, field)}`}<button
       type="button"
       class="btn icononly small remove"
       data-remove

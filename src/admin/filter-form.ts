@@ -35,6 +35,8 @@ const conditionSchema = z.union([
     value: z.string(),
   }),
   z.strictObject({ field: z.literal('attach'), rel: z.enum(['yes', 'no']) }),
+  // A new line whose field is still to be chosen; it cannot be saved.
+  z.strictObject({ field: z.literal('none') }),
   z.strictObject({
     field: z.literal('date'),
     rel: z.enum(['older', 'newer']),
@@ -115,6 +117,7 @@ const DOMAIN = /^@?([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i;
 
 /** Why filterRuleSchema refuses a condition; undefined if it does not. */
 function faultOf(t: Texts, condition: DraftCondition): string | undefined {
+  if (condition.field === 'none') return t.eNoField;
   if (isGood(condition)) return undefined;
   if (condition.field === 'date') return t.eDays;
   if (condition.field === 'attach') return t.errors.invalid.filter;
@@ -165,9 +168,12 @@ function labelWarning(
   return known.some((name) => namesLabel(condition, name)) ? undefined : t.noMatch(noun);
 }
 
-/** Only the shape and the relations count for hidesNearlyAll, so any days will do. */
+/** Only the shape and the negations count for hidesNearlyAll, so any days and any field will do. */
 function shapeOf(half: DraftHalf): Group {
-  const plain = (c: DraftCondition): Condition => (c.field === 'date' ? { ...c, days: 1 } : c);
+  const plain = (c: DraftCondition): Condition => {
+    if (c.field === 'none') return { field: 'attach', rel: 'yes' };
+    return c.field === 'date' ? { ...c, days: 1 } : c;
+  };
   return {
     op: half.op,
     items: half.items.map((item) =>
@@ -205,6 +211,7 @@ export function filterNotes(
 
 function conditionText(t: Texts, gmail: boolean, c: DraftCondition): string {
   const { words } = t;
+  if (c.field === 'none') return words.missing;
   if (c.field === 'attach') return words.attach[c.rel];
   if (c.field === 'date') return words.date[c.rel](String(c.days).trim() || words.missing);
   const isPeople = c.field === 'from' || c.field === 'to';
