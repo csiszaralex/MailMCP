@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client, InMemoryTransport, type CallToolResult } from '@modelcontextprotocol/client';
@@ -149,7 +150,15 @@ function setup(
     log: () => undefined,
   });
   indexes.push(index);
-  const depsFor = mailAccess(pool, smtp, () => undefined, owners, Date.now, index);
+  const depsFor = mailAccess(
+    pool,
+    smtp,
+    () => undefined,
+    owners,
+    Date.now,
+    index,
+    new SeenLabels(),
+  );
   const endpoint = (path: string): Endpoint => {
     const found = snapshot.byPath.get(path);
     if (found === undefined) throw new Error(`no endpoint ${path}`);

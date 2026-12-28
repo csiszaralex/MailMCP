@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import {
   chmodSync,
   existsSync,
@@ -697,6 +698,7 @@ describe('the index and Visibility', () => {
         allFilters: filter,
         drafts: noDraftOwners,
         clock: () => NOW,
+        seen: new SeenLabels(),
       });
       const { visible } = await withMailbox(
         box.client,

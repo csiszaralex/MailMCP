@@ -15,6 +15,7 @@ import { GoogleOAuth } from './google/oauth.js';
 import { GoogleTokens } from './google/tokens.js';
 import { createApp } from './http/app.js';
 import { tlsConnector } from './imap/client.js';
+import { SeenLabels } from './filter/seen-labels.js';
 import { ImapPool } from './imap/pool.js';
 import {
   errorClass,
@@ -108,6 +109,7 @@ const filterIndex = new FilterIndex({
   clock: Date.now,
   log: stderrFilterLogger,
 });
+const seenLabels = new SeenLabels();
 const depsFor = mailAccess(
   pool,
   tlsSmtpSender(credentialFor, debug),
@@ -115,6 +117,7 @@ const depsFor = mailAccess(
   ownDrafts,
   Date.now,
   filterIndex,
+  seenLabels,
 );
 
 /** The same password and TOTP secret on both surfaces, each with its own limiter (D69). */
@@ -166,7 +169,8 @@ if (admin !== undefined) {
       credentialFor,
       google: googleOAuth,
       filterIndex,
-      labelsOf: labelLister(pool),
+      labelsOf: labelLister(pool, seenLabels),
+      seenLabels,
       behindProxy,
       remoteAddress,
       log: stderrAdminLogger,

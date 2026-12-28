@@ -97,6 +97,7 @@ A nehéz rész a keresés: a levelezőszerver nem ismeri a `*` jelet, és a Gmai
 | D116 | Eltérés a prototípustól: a megszűnt címke szövege azt mondja, hogy a végpont a javításig nem éri el a fiókot; új mondat, hogy a szűrőt az AI is olvassa; a szűrő mellett látszik az állapota: kész, készül (százalék), hibás. Megszűnt címkével is menthető, figyelmeztetéssel | A hibás szűrő zárva tart, ezért a mentése nem veszélyes |
 | D117 | A címkeválasztó listáját az admin oldal külön kérésben tölti be. Ha nem elérhető, a név kézzel beírható | A lassú levelezőszerver ne tartsa vissza az oldalt |
 | D118 | Napló: `admin_change` a `filter` mezőnévvel, értékek nélkül; `filter_index_ready` (fiók kulcsa, átnézett levelek száma, idő) és `filter_index_failed` (hibaosztály). Az eszközhívás sorában a három új hibakód látszik. Szabály, cím és címkenév soha. Ugyanebben a fázisban kap naplósort a sikertelen Google-belépés három eddig néma esete | A „Naplózás” pont szabálya |
+| D123 | A főoldal a fiók neve alatt és a cellákban is jelzi, ha egy szűrő elzárja a fiókot (D108, D110), és a javítandó szűrőre visz. Az eltűnt címkéről abból tud, hogy a szerver a memóriában megjegyzi a fiók utoljára látott címkeneveit: levélhívásnál és a címkeválasztó betöltésekor. Átnevezés vagy újraindítás után ezért csak a következő ilyen kérés után jelez | A főoldal ne várjon a levelezőszerverre. Arról, hogy mi látszik, továbbra is csak a friss lista dönt |
 
 ## Hibakódok
 

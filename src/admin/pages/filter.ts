@@ -1,6 +1,7 @@
-import type { AccountFilter } from '../../config/snapshot.js';
 import type { IndexState } from '../../filter/index-builder.js';
-import { isEmptyRule, MAX_CONDITIONS } from '../../filter/rule.js';
+import { missingNames } from '../../filter/labels.js';
+import { isEmptyRule, labelConditions, MAX_CONDITIONS } from '../../filter/rule.js';
+import type { SeenNames } from '../../filter/seen-labels.js';
 import { html, type SafeHtml } from '../../html.js';
 import type { StoredFilter } from '../../store/config-store.js';
 import {
@@ -47,6 +48,24 @@ export function storedSentence(
   if (stored === null || stored === undefined) return undefined;
   if (stored.rule === null) return t.filterUnreadable;
   return isEmptyRule(stored.rule) ? undefined : sentenceOf(t, gmail, stored.rule);
+}
+
+/**
+ * Why nothing can be seen through a stored filter; undefined if that is not known. `seen` is
+ * undefined until the mail server was asked.
+ */
+export function filterFault(
+  t: Texts,
+  gmail: boolean,
+  stored: StoredFilter | null | undefined,
+  seen: SeenNames | undefined,
+): string | undefined {
+  if (stored === null || stored === undefined) return undefined;
+  if (stored.rule === null) return t.filterUnreadable;
+  if (seen === undefined || labelConditions(stored.rule).length === 0) return undefined;
+  if (seen === null) return t.filterNeedsGmail;
+  const isGone = missingNames(stored.rule, seen).length > 0;
+  return isGone ? t.gone(t.words.noun[gmail ? 'gmail' : 'server']) : undefined;
 }
 
 export function filterEditor(t: Texts, editor: FilterEditor): SafeHtml {
@@ -258,18 +277,17 @@ function valueInput(t: Texts, field: Field): SafeHtml | false {
 }
 
 export interface FilterMark {
-  /** What counts there; no mark if nothing does. */
-  filter: AccountFilter;
+  /** One of the filters that count there lets nothing be seen. */
+  isBroken: boolean;
   /** The page that has the filter. */
   href: string;
-  /** Each a filter that counts there, in words. */
+  /** Each a filter that counts there, in words; no mark if there is none. */
   says: readonly string[];
 }
 
 /** The icon of the overview, with the filter in words. */
-export function filterMark({ filter, href, says }: FilterMark): SafeHtml | false {
-  if (filter.kind === 'none') return false;
-  const isBroken = filter.kind === 'broken';
+export function filterMark({ isBroken, href, says }: FilterMark): SafeHtml | false {
+  if (says.length === 0) return false;
   const text = says.join(' ');
   return html`<a class="filtered ${isBroken && 'warned'}" href="${href}" title="${text}"
     >${icon(isBroken ? 'warn' : 'funnel')}<span class="sr">${text}</span></a

@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildSnapshot } from '../../src/config/snapshot.js';
@@ -58,7 +59,15 @@ beforeAll(async () => {
   const owners = new OwnDrafts(db, Date.now);
   index = new FilterIndex({ path: ':memory:', pool, clock: Date.now, log: () => undefined });
   index.sync(snapshot);
-  const depsFor = mailAccess(pool, gm.send, () => undefined, owners, Date.now, index);
+  const depsFor = mailAccess(
+    pool,
+    gm.send,
+    () => undefined,
+    owners,
+    Date.now,
+    index,
+    new SeenLabels(),
+  );
   const access = (path: string) => {
     const endpoint = snapshot.byPath.get(path);
     if (endpoint === undefined) throw new Error(`no endpoint ${path}`);

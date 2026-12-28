@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import type { FetchMessageObject } from 'imapflow';
 import { describe, expect, it } from 'vitest';
 import type { AccountFilter } from '../../src/config/snapshot.js';
@@ -21,12 +22,17 @@ const label = (value: string): Condition => ({ field: 'label', rel: 'is', value 
 function visibility(
   provider: 'gmail' | 'imap',
   filter: AccountFilter,
-  options: { allFilters?: AccountFilter; drafts?: DraftOwners; all?: string } = {},
+  options: {
+    allFilters?: AccountFilter;
+    drafts?: DraftOwners;
+    all?: string;
+    seen?: SeenLabels;
+  } = {},
 ) {
-  const { allFilters = filter, drafts = noDraftOwners, all } = options;
+  const { allFilters = filter, drafts = noDraftOwners, all, seen = new SeenLabels() } = options;
   const mailboxes = all === undefined ? {} : { all };
   const account = accountNamed('a', { provider, mailboxes });
-  return visibilityFor({ account, filter, allFilters, drafts, clock: () => NOW });
+  return visibilityFor({ account, filter, allFilters, drafts, clock: () => NOW, seen });
 }
 
 /** Asks about UIDs of INBOX, or of another folder, under a lock as every caller does. */
@@ -53,6 +59,38 @@ describe('visibilityFor', () => {
     await expect(elsewhere.assertFreeName(box.client, 'Bank')).rejects.toMatchObject({
       code: 'not_permitted',
     });
+  });
+});
+
+describe('what the overview learns', () => {
+  const account = (provider: 'gmail' | 'imap') => accountNamed('a', { provider });
+
+  it('is the names a rule was held against, also when one is gone, and the newest list', async () => {
+    const box = new FakeMailbox(true).folder('INBOX').folder('Bank');
+    const seen = new SeenLabels();
+    const asked = visibility('gmail', hide(label('Bank')), { seen });
+    expect(seen.of(account('gmail'))).toBeUndefined();
+    await asked.assertUsable(box.client);
+    expect(seen.of(account('gmail'))).toContain('Bank');
+
+    const renamed = new FakeMailbox(true).folder('INBOX').folder('Money');
+    renamed.put('INBOX', 1, fakeMail());
+    await expect(check(renamed, asked, [1])).rejects.toMatchObject({ code: 'filter_broken' });
+    expect(seen.of(account('gmail'))).toContain('Money');
+    expect(seen.of(account('gmail'))).not.toContain('Bank');
+
+    await asked.assertUsable(box.client);
+    expect(seen.of(account('gmail'))).toContain('Bank');
+  });
+
+  it('is null for Gmail set up as another server, and nothing about another connection', async () => {
+    const seen = new SeenLabels();
+    const box = new FakeMailbox(true).folder('INBOX').folder('Bank');
+    const asked = visibility('imap', hide(label('Bank')), { seen });
+    await expect(asked.assertUsable(box.client)).rejects.toMatchObject({ code: 'filter_broken' });
+    expect(seen.of(account('imap'))).toBeNull();
+    expect(seen.of(account('gmail'))).toBeUndefined();
+    expect(seen.of({ ...account('imap'), connectionKey: 'newer' })).toBeUndefined();
   });
 });
 

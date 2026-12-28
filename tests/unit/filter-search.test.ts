@@ -1,3 +1,4 @@
+import { SeenLabels } from '../../src/filter/seen-labels.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { searchAccounts } from '../../src/aggregate/search.js';
@@ -61,6 +62,7 @@ function setup(provider: Provider, rule: FilterRule, box: FakeMailbox, onEndpoin
     owners,
     () => NOW,
     s.index,
+    new SeenLabels(),
   );
   const deps = (of: Snapshot = snapshot, path = '/mcp') => {
     const endpoint = of.byPath.get(path);
@@ -493,6 +495,7 @@ describe('a search before the index is ready', () => {
       new OwnDrafts(databases[0] ?? openCurrent(), () => NOW),
       () => NOW,
       s.index,
+      new SeenLabels(),
     );
     const readers: MailProvider[] = [s.reader, depsFor(free, endpoint).providerFor('b')];
     const result = await searchAccounts(readers, '', 9, undefined);

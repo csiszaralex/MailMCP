@@ -1,10 +1,11 @@
-import { filterOf, type Endpoint, type Snapshot } from '../../config/snapshot.js';
+import type { Endpoint, Snapshot } from '../../config/snapshot.js';
+import type { SeenNames } from '../../filter/seen-labels.js';
 import { html, type SafeHtml } from '../../html.js';
-import type { AccountRow } from '../../store/config-store.js';
+import type { AccountRow, StoredFilter } from '../../store/config-store.js';
 import type { GrantRow } from '../../store/grant-store.js';
 import { LEVELS, movedByLimit, rankOf, signedIn } from '../level-changes.js';
 import { filterField } from './endpoint.js';
-import { filterMark, storedSentence } from './filter.js';
+import { filterFault, filterMark, storedSentence } from './filter.js';
 import { accountsClass, icon, layout, type PageContext } from './layout.js';
 import { clientList, copyButton, reachBar } from './parts.js';
 
@@ -15,6 +16,8 @@ export interface OverviewView {
   now: number;
   /** Google sign-in is set up (D76). */
   google: boolean;
+  /** By account key; undefined while its mail server was not asked. */
+  seenNames: ReadonlyMap<string, SeenNames | undefined>;
 }
 
 /** A key inside an element id or a URL. It leaves no ':', which separates the parts of an id. */
@@ -85,13 +88,35 @@ export function overviewPage(ctx: PageContext, view: OverviewView): string {
       <button class="btn small" aria-label="${t.signInAgain}: ${name}">${t.signInAgain}</button>
     </form>`;
 
+  const ownFilterPage = (endpoint: Endpoint, { key }: AccountRow): string =>
+    `/endpoints/${enc(endpoint.key)}#${filterField(key)}`;
+  const accountFilterPage = ({ key }: AccountRow): string => `/accounts/${enc(key)}#filter`;
+  const faultOf = (account: AccountRow, stored: StoredFilter | null | undefined) =>
+    filterFault(t, account.provider === 'gmail', stored, view.seenNames.get(account.key));
+
+  /** Where to mend a filter that closes the account; undefined if none does where it is reached. */
+  const brokenFilterPage = (account: AccountRow): string | undefined => {
+    if (faultOf(account, account.filter) !== undefined) return accountFilterPage(account);
+    const endpoint = snapshot.endpoints.find(
+      ({ own, ownFilters }) =>
+        own.has(account.key) && faultOf(account, ownFilters.get(account.key)) !== undefined,
+    );
+    return endpoint && ownFilterPage(endpoint, account);
+  };
+
   const head = (account: AccountRow): SafeHtml => {
+    const brokenFilter = brokenFilterPage(account);
     const isFailing = account.test !== null && account.test.result !== 'ok';
     const trouble = account.signInNeeded ? t.signInNeeded : isFailing ? t.notConnected : undefined;
     const canSignIn = view.google && account.signInNeeded;
     return html`<th role="columnheader" scope="col" data-part="head-${enc(account.key)}">
       <b>${account.name}</b><small title="${account.address}">${account.address}</small>${
         trouble !== undefined && html`<small class="bad">${icon('warn')}${trouble}</small>`
+      }${
+        brokenFilter !== undefined &&
+        html`<small class="bad"
+          >${icon('warn')}<a href="${brokenFilter}">${t.filterBroken}</a></small
+        >`
       }
       <div class="tools">
         <a
@@ -143,15 +168,25 @@ export function overviewPage(ctx: PageContext, view: OverviewView): string {
     const gmail = account.provider === 'gmail';
     const own = storedSentence(t, gmail, endpoint.ownFilters.get(key));
     const ofAccount = storedSentence(t, gmail, filter);
+    const ownFault = faultOf(account, endpoint.ownFilters.get(key));
+    const accountFault = faultOf(account, filter);
+    // The sentence of an unreadable filter is its fault already.
+    const withFault = (sentence: string, fault: string | undefined): string =>
+      fault === undefined || fault === sentence ? sentence : `${sentence} ${fault}`;
     const says: string[] = [];
-    if (own !== undefined) says.push(`${t.filterOf(endpoint.name, name)}: ${own}`);
-    if (ofAccount !== undefined) says.push(`${t.filterOfAccount(name)}: ${ofAccount}`);
+    if (own !== undefined) {
+      says.push(`${t.filterOf(endpoint.name, name)}: ${withFault(own, ownFault)}`);
+    }
+    if (ofAccount !== undefined) {
+      says.push(`${t.filterOfAccount(name)}: ${withFault(ofAccount, accountFault)}`);
+    }
+    const isOwnToMend = ownFault !== undefined || accountFault === undefined;
     return filterMark({
-      filter: filterOf(endpoint.filters, key),
+      isBroken: ownFault !== undefined || accountFault !== undefined,
       href:
-        own === undefined
-          ? `/accounts/${enc(key)}#filter`
-          : `/endpoints/${enc(endpoint.key)}#${filterField(key)}`,
+        own !== undefined && isOwnToMend
+          ? ownFilterPage(endpoint, account)
+          : accountFilterPage(account),
       says,
     });
   };
