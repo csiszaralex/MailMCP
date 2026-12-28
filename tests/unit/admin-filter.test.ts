@@ -629,6 +629,7 @@ describe('reading and wording a typed filter', () => {
     [{ field: 'subject', rel: 'is', value: 'x, **' }, t.eOnlyStar],
     [{ field: 'subject', rel: 'is', value: 'x'.repeat(501) }, t.eLong],
     [{ field: 'date', rel: 'older', days: '' }, t.eDays],
+    [{ field: 'none' }, t.eNoField],
     [{ field: 'date', rel: 'older', days: '0' }, t.eDays],
     [{ field: 'date', rel: 'older', days: '10000' }, t.eDays],
     [{ field: 'date', rel: 'older', days: '1.5' }, t.eDays],
@@ -645,6 +646,19 @@ describe('reading and wording a typed filter', () => {
     expect(filterInput(undefined)).toBe('keep');
     expect(filterInput('keep')).toBe('keep');
     expect(filterInput('null')).toBeUndefined();
+  });
+
+  it('shows a line without a field in the sentence, and gives it back after a refused save', async () => {
+    const text = typed(labelled('is', 'Bank'), { field: 'none' });
+    expect(notesOf(text).sentence).toBe('Minden látszik, kivéve: a mappa „Bank” vagy ?.');
+    const form = await open('/accounts/a');
+    const page = await refused('/accounts/a', { ...form, filter: text });
+    expect(problem(page)).toContain(t.eNoField);
+    expect(JSON.parse(editor(page, 'filter').rule)).toEqual(JSON.parse(text));
+    expect(account('a')?.filter).toBeNull();
+    // Only the line that is still without one offers it.
+    expect(page.split('<option value="none"')).toHaveLength(2);
+    expect(page).toMatch(/<template id="new-none">[^]*?<option value="none" selected>/);
   });
 
   it('says a rule with groups in one sentence', () => {

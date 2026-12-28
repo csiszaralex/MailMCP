@@ -32,6 +32,8 @@ const show = (el, text) => {
   $('span', el).textContent = text ?? '';
 };
 const valueOf = (line) => $('[data-value]', line);
+/** What a note is about: a line without a value has its buttons, and one without a field only that. */
+const controlOf = (line) => valueOf(line) ?? $('.seg', line) ?? $('[data-field]', line);
 const relationOf = (line) => $('[data-relation]', line) ?? $('.seg input:checked', line);
 const isGroup = (el) => 'group' in el.dataset;
 const itemsOf = (group) => [...$(':scope > .items', group).children];
@@ -42,6 +44,7 @@ const setJoin = (group, op) => {
 
 function readLine(line) {
   const field = $('[data-field]', line).value;
+  if (field === 'none') return { field };
   const rel = relationOf(line).value;
   if (field === 'attach') return { field, rel };
   const { value } = valueOf(line);
@@ -117,8 +120,7 @@ function start(box, form, changed) {
       el.id = `${id}-${i}`;
       return el.id;
     });
-    const control = valueOf(line) ?? $('.seg', line);
-    control.setAttribute('aria-describedby', said.join(' '));
+    controlOf(line).setAttribute('aria-describedby', said.join(' '));
     if (rel !== undefined) {
       if (field === 'attach') $(`.seg input[value="${rel}"]`, line).checked = true;
       else $('[data-relation]', line).value = rel;
@@ -173,9 +175,9 @@ function start(box, form, changed) {
       warnsLine ||= Boolean(warning);
       show($('[data-error]', line), error);
       show($('[data-warning]', line), warning);
-      const control = valueOf(line);
-      if (error) control?.setAttribute('aria-invalid', 'true');
-      else control?.removeAttribute('aria-invalid');
+      const control = controlOf(line);
+      if (error) control.setAttribute('aria-invalid', 'true');
+      else control.removeAttribute('aria-invalid');
       const own = $('option[data-own]', line);
       if (own) {
         own.textContent = warning ? `${parts('group').dataset.missing}: ${own.value}` : own.value;
@@ -290,7 +292,8 @@ function start(box, form, changed) {
   });
   box.addEventListener('focusout', ({ target }) => {
     const line = target.closest('[data-cond]');
-    if (!line || !target.matches('[data-value]')) return;
+    const isUnset = line && readLine(line).field === 'none';
+    if (!line || !(isUnset || target.matches('[data-value]'))) return;
     line.dataset.left = '';
     // After the focus has moved, because it may replace the control.
     setTimeout(() => {
@@ -309,11 +312,11 @@ function start(box, form, changed) {
       $('[data-add]', details).focus();
     } else if (add !== undefined) {
       const group = button.closest('[data-group]');
-      let added = newLine('from');
+      let added = newLine('none');
       if (add === 'group') {
         // The other join, because with the same one the group would change nothing.
         added = newGroup({ op: joinOf(group) === 'and' ? 'or' : 'and', items: [] }, false);
-        $('.items', added).append(newLine('from'), newLine('from'));
+        $('.items', added).append(newLine('none'), newLine('none'));
       }
       $(':scope > .items', group).append(added);
       update();
