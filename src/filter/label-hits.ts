@@ -6,7 +6,14 @@ import { messageLabels } from '../mail/message-facts.js';
 import { sortedUids } from '../mail/thread-locate.js';
 import { FETCH_BATCH, fetchByUid } from '../mail/visibility.js';
 import { GMAIL_SYSTEM, isGmailSystemPath, knownNames } from './labels.js';
-import { conditionFits, labelConditions, type Condition, type FilterRule } from './rule.js';
+import {
+  conditionFits,
+  isNegated,
+  labelConditions,
+  namesLabel,
+  type Condition,
+  type FilterRule,
+} from './rule.js';
 
 // Which messages of the opened folder fit the label conditions of a filter, always asked anew: a
 // label can change at any time (D102). What is asked depends on the rules, the folders and the
@@ -23,8 +30,6 @@ export interface LabelHits {
 const LABELS_PER_SEARCH = 20;
 
 const NO_LABELS: LabelHits = { isKnown: () => true, hit: () => false };
-
-const isNegated = ({ rel }: Condition): boolean => rel === 'hasnot' || rel === 'isnot';
 
 /**
  * How X-GM-RAW finds the system labels. TRASH and SPAM have no entry: All Mail, the only folder
@@ -64,8 +69,7 @@ const searchKey = (name: string): string =>
  * these.
  */
 function searchableNames(condition: Condition, known: readonly string[]): string[] | null {
-  const isMeant = (name: string): boolean =>
-    conditionFits(condition, [name]) !== isNegated(condition);
+  const isMeant = (name: string): boolean => namesLabel(condition, name);
   const meant = known.filter(isMeant);
   const keys = new Set(known.filter((name) => !isMeant(name)).map(searchKey));
   const exact = meant.every(

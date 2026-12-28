@@ -55,7 +55,9 @@ export interface FixedMasks {
   hide: number;
 }
 
-const isExact = (rel: TextRel): boolean => rel === 'is' || rel === 'isnot';
+export const isExact = (rel: Condition['rel']): boolean => rel === 'is' || rel === 'isnot';
+export const isNegated = ({ rel }: Condition): boolean =>
+  rel === 'hasnot' || rel === 'isnot' || rel === 'no';
 const isPeople = (field: TextField): boolean => field === 'from' || field === 'to';
 
 /** The alternatives in a value. An exact label is one name, because a name may hold a comma. */
@@ -181,8 +183,12 @@ export function conditionFits(condition: Condition, texts: readonly string[]): b
     const pattern = isExact(rel) ? value : `*${value}*`;
     return texts.some((text) => fits(pattern, text));
   });
-  return rel === 'hasnot' || rel === 'isnot' ? !hit : hit;
+  return isNegated(condition) ? !hit : hit;
 }
+
+/** Whether a label condition is about this label, negation left out. */
+export const namesLabel = (condition: Condition, label: string): boolean =>
+  condition.field === 'label' && conditionFits(condition, [label]) !== isNegated(condition);
 
 /** null: not known from what there is. */
 type Truth = boolean | null;
@@ -324,8 +330,7 @@ export function fixedKey(rule: FilterRule): string {
 function describeValues(c: TextCondition): string {
   const quoted = isPeople(c.field) ? valuesOf(c) : valuesOf(c).map((v) => `"${v}"`);
   if (quoted.length === 1) return quoted.join('');
-  const negated = c.rel === 'hasnot' || c.rel === 'isnot';
-  return `${negated ? 'any' : 'one'} of ${quoted.join(', ')}`;
+  return `${isNegated(c) ? 'any' : 'one'} of ${quoted.join(', ')}`;
 }
 
 const PHRASES: Record<TextField, Record<TextRel, string>> = {
@@ -383,9 +388,6 @@ export function describeRule(rule: FilterRule): string {
   const only = `Only this mail is visible: ${show}.`;
   return hide === '' ? only : `${only} Hidden even then: ${hide}.`;
 }
-
-const isNegated = (c: Condition): boolean =>
-  c.rel === 'hasnot' || c.rel === 'isnot' || c.rel === 'no';
 
 /** The lines of an "or" list; an "or" inside it and a group of one line belong to the same list. */
 function orLines(group: Group): Condition[] {
