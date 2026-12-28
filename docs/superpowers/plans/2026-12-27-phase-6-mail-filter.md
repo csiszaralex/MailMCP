@@ -316,7 +316,7 @@ export class FilterIndex {
 **Files:** Modify `src/admin/app.ts`, `src/admin/log.ts`, `tests/unit/admin-google.test.ts`; `README.md`, a fő és az admin specifikáció.
 
 - [ ] A 7. fázis végső átnézésének M3 pontja (`.superpowers/sdd/2026-12-27-phase-7-google-sign-in/final-review.md`): a három néma sikertelen Google-belépés `google_sign_in_failed` sort ír, okkal, érték nélkül. Teszt mindháromra. Commit: `fix(admin): log every failed Google sign-in`
-- [ ] README: a szűrő használata, az ismert korlátok, `filter-index.sqlite` (nem kell menteni), „nem tárol levelet” pontosítása, visszaállás a 6. fázis elé (előbb a szűrt fiókok levétele a végpontokról), állapotsor. Fő specifikáció: hibakódok, `list_accounts`, tárolás, naplózás, a „Feature requestek” sora; admin specifikáció: fázistáblázat, D73 utalása. Commit: `docs(readme): describe the mail filter`
+- [ ] README: a szűrő használata, az ismert korlátok, `filter-index.sqlite` (nem kell menteni), „nem tárol levelet” pontosítása, visszaállás a 6. fázis elé (D114), állapotsor. Fő specifikáció: hibakódok, `list_accounts`, tárolás, naplózás, a „Feature requestek” sora; admin specifikáció: fázistáblázat, D73 utalása. Commit: `docs(readme): describe the mail filter`
 
 ---
 
