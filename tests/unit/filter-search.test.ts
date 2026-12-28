@@ -10,7 +10,7 @@ import type { MailProvider, SearchPage } from '../../src/mail/types.js';
 import { ConfigStore } from '../../src/store/config-store.js';
 import { OwnDrafts } from '../../src/store/own-drafts.js';
 import { accountRow, storedRule } from './config-row-fixture.js';
-import { FakeMailbox, fakeMail, type FakeMail } from './fake-mailbox.js';
+import { FakeMailbox, fakeMail, UID_VALIDITY, type FakeMail } from './fake-mailbox.js';
 import {
   FROM_BANK,
   hiding,
@@ -299,6 +299,26 @@ describe('a change during a search', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     await expect(s.reader.search('', 0, 9)).rejects.toMatchObject({ code: 'filter_preparing' });
     expect(uidsOf(await s.deps(other).providerFor('a').search('', 0, 9))).toEqual([2]);
+  });
+});
+
+describe('a Gmail account set up as another server', () => {
+  it('shows nothing under a filter on folders: a mail in the inbox can be in the hidden one too', async () => {
+    const box = mailboxFor('gmail').folder('Bank');
+    box.put('INBOX', 1, fakeMail({ labels: new Set(['Bank']) }));
+    const { reader } = setup('imap', hiding(labelled('is', 'Bank')), box);
+    const ref = { account: 'a', mailbox: 'INBOX', uidValidity: UID_VALIDITY, uid: 1 };
+    const broken = { code: 'filter_broken' };
+    await expect(reader.getMessage(ref, 'plain')).rejects.toMatchObject(broken);
+    await expect(reader.search('', 0, 9)).rejects.toMatchObject(broken);
+  });
+
+  it('is filtered as any other server by a rule on the sender', async () => {
+    const box = mailboxFor('gmail');
+    box.put('INBOX', 1, fakeMail({ subject: 'Lunch' }));
+    const { reader } = setup('imap', hiding(FROM_BANK), box);
+    const ref = { account: 'a', mailbox: 'INBOX', uidValidity: UID_VALIDITY, uid: 1 };
+    expect((await reader.getMessage(ref, 'plain')).subject).toBe('Lunch');
   });
 });
 

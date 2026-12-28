@@ -313,7 +313,9 @@ export class FakeMailbox {
     };
     const client: Partial<ImapClient> = {
       usable: true,
-      capabilities: new Map(['MOVE', 'UIDPLUS', 'X-GM-EXT-1'].map((name) => [name, true])),
+      capabilities: new Map(
+        ['MOVE', 'UIDPLUS', ...(this.gmail ? ['X-GM-EXT-1'] : [])].map((name) => [name, true]),
+      ),
       ...(this.prefix === '' ? {} : { namespace: { prefix: this.prefix } }),
       list: async () => {
         this.lists += 1;

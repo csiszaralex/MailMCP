@@ -30,7 +30,10 @@ export interface Checked {
  */
 export interface Visibility {
   readonly filter: AccountFilter;
-  /** filter_broken when the rule is unreadable or names a label that is gone (D108). */
+  /**
+   * filter_broken when the rule is unreadable or names a label that is gone (D108), or is about
+   * folders on a Gmail account that was set up as another server.
+   */
   assertUsable(client: ImapClient): Promise<void>;
   /**
    * assertUsable, and the folder may be opened: under a filter on folders not one that shows the
@@ -153,7 +156,7 @@ class FilteredVisibility implements Visibility {
 
   async assertUsable(client: ImapClient): Promise<void> {
     const rules = this.#rules();
-    if (namesLabels(rules)) this.#assertNamesExist(rules, await client.list());
+    if (namesLabels(rules)) this.#assertNamesFit(client, rules, await client.list());
   }
 
   async assertMailbox(client: ImapClient, mailbox: OpenMailbox): Promise<void> {
@@ -218,7 +221,14 @@ class FilteredVisibility implements Visibility {
     return rulesOf(this.filter);
   }
 
-  #assertNamesExist(rules: readonly FilterRule[], listed: readonly ListResponse[]): void {
+  /** filter_broken when the rules name what is gone, or folders where a mail is in several. */
+  #assertNamesFit(
+    client: ImapClient,
+    rules: readonly FilterRule[],
+    listed: readonly ListResponse[],
+  ): void {
+    // Gmail set up as another server: a mail in the inbox can carry the label that is to be hidden.
+    if (!this.#gmail && client.capabilities.has('X-GM-EXT-1')) throw filterBroken();
     const known = knownNames(mailFolders(listed), this.#gmail);
     if (rules.some((rule) => missingNames(rule, known).length > 0)) throw filterBroken();
   }
@@ -228,7 +238,7 @@ class FilteredVisibility implements Visibility {
     const rules = this.#rules();
     if (!namesLabels(rules)) return undefined;
     const listed = await listedFolders(client, mailbox);
-    this.#assertNamesExist(rules, listed);
+    this.#assertNamesFit(client, rules, listed);
     // A server may open a folder by a second name, which the rules would not know.
     const folder = listed.find((box) => box.path === mailbox.path);
     if (folder === undefined) throw unknownMailbox(mailbox.path);
