@@ -404,6 +404,7 @@ function accessFields(
         account: saved?.key ?? '',
         state: filterState,
         drafts: t.filterDraftsAccount,
+        newDrafts: t.newDraftsAccount,
       })}
     </div>`;
 }

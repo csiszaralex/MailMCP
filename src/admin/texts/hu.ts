@@ -289,6 +289,7 @@ export const hu = {
   filterStar: 'A * bármennyi karaktert helyettesít: a *@example.com a domain minden címét jelenti.',
   filterValues:
     'Több értéket vesszővel válassz el: elég, ha az egyik illik, a „nem” viszonyoknál pedig egyik sem illhet.',
+  filterGroup: 'Ha egy feltételt a fogantyújánál egy másikra húzol, csoport lesz belőlük.',
   filterAddress: 'A feladónál és a címzettnél csak az e-mail-cím számít, a név nem.',
   filterImap:
     'Csak olyan címke használható, amely a Gmail beállításai szerint IMAP-ban is látszik.',
@@ -296,13 +297,18 @@ export const hu = {
     'Az itt írt piszkozatokat ez a végpont a szűrőtől függetlenül látja. Más végpont csak akkor látja őket, ha ott a szűrők átengedik.',
   filterDraftsAccount:
     'Egy piszkozatot a szűrőtől függetlenül csak az a végpont lát, amelyiken készült. Más végpont csak akkor látja, ha ott a szűrők átengedik.',
+  /** Under a condition that hides new mail. */
+  newDrafts:
+    'Kivéve az itt írt piszkozatokat: azokat ez a végpont így is eléri, csak a keresés nem adja vissza.',
+  newDraftsAccount:
+    'Kivéve a piszkozatokat azon a végponton, amelyiken készültek: ott így is elérhetők, csak a keresés nem adja vissza.',
   addCondition: 'Feltétel',
-  addGroup: 'Csoport',
   addConditionAria: 'Feltétel hozzáadása',
-  addGroupAria: 'Csoport hozzáadása',
   removeCondition: 'Feltétel törlése',
   removeGroup: 'Csoport törlése',
   joinAria: 'A sorok között',
+  moveCondition:
+    'Áthelyezés: húzd, vagy használd a nyilakat (fel és le: mozgatás, jobbra: csoportba, balra: ki a csoportból)',
   summary: 'Egy mondatban',
   preset: 'Az utolsó 7 nap elrejtése a belépési kódok miatt',
   fieldAria: 'Mit vizsgáljon',
@@ -334,7 +340,6 @@ export const hu = {
     subject: 'számla, nyugta',
     label: 'Számlák, Munka/Ügyfelek',
   },
-  pickField: 'Válassz mezőt',
   pickLabel: 'Válassz a listából',
   /** Before the name. */
   missingName: 'Hiányzik',
@@ -389,13 +394,14 @@ export const hu = {
       older: (days: string) => `${days} napnál régebbi`,
       newer: (days: string) => `${days} napnál újabb`,
     },
-    showOnly: (show: string) => `Csak ez látszik: ${show}.`,
-    hideOnly: (hide: string) => `Minden látszik, kivéve: ${hide}.`,
-    both: (show: string, hide: string) =>
-      `Csak ez látszik: ${show}. Ebből is rejtve marad: ${hide}.`,
+    /** Before the lines of a group. */
+    group: { and: 'mindegyik igaz:', or: 'legalább az egyik igaz:' },
+    /** Before a half: what is shown, what is hidden of that, and what is hidden of everything. */
+    only: 'Csak ez látszik:',
+    butNot: 'Ebből is rejtve marad:',
+    allBut: 'Minden látszik, kivéve:',
     neither: 'Minden levél látszik.',
   },
-  eNoField: 'Válaszd ki, mit vizsgáljon, vagy töröld ezt a sort.',
   eAddrList: 'Írj be egy címet, vagy töröld ezt a sort.',
   eAddrOdd: (x: string) => `Ez nem teljes cím: „${x}”. Írj * jelet oda, ahol bármi állhat.`,
   eAddrDomain: (domain: string) => `A domain minden címéhez ezt írd be: *@${domain}`,

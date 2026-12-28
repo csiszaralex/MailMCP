@@ -37,6 +37,7 @@ export default defineConfig(
     extends: [tseslint.configs.disableTypeChecked],
     languageOptions: {
       globals: {
+        AbortController: 'readonly',
         DOMParser: 'readonly',
         Event: 'readonly',
         FormData: 'readonly',
@@ -46,9 +47,11 @@ export default defineConfig(
         document: 'readonly',
         fetch: 'readonly',
         history: 'readonly',
+        innerHeight: 'readonly',
         location: 'readonly',
         matchMedia: 'readonly',
         navigator: 'readonly',
+        scrollBy: 'readonly',
         setTimeout: 'readonly',
       },
     },

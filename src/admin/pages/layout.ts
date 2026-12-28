@@ -64,6 +64,9 @@ const SPRITE = html`<svg width="0" height="0" class="sprite" aria-hidden="true">
     <symbol id="i-funnel" viewBox="0 0 20 20">
       <path d="M3 4h14l-5.5 6.6v5.2l-3 1.4v-6.6L3 4Z" />
     </symbol>
+    <symbol id="i-grip" viewBox="0 0 20 20">
+      <path d="M7.5 5v.01M12.5 5v.01M7.5 10v.01M12.5 10v.01M7.5 15v.01M12.5 15v.01" />
+    </symbol>
     <symbol id="i-warn" viewBox="0 0 20 20">
       <path d="M10 2.8 18 16.8H2L10 2.8ZM10 8v4M10 14.2v.3" />
     </symbol>
@@ -86,6 +89,7 @@ export type IconName =
   | 'right'
   | 'left'
   | 'funnel'
+  | 'grip'
   | 'warn';
 
 export function icon(name: IconName, extra = ''): SafeHtml {
