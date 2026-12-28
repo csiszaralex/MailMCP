@@ -147,3 +147,11 @@ A tulajdonos Gmail-fiókján, 2026-12-27-én, helyi gépről, csak olvasva, eldo
 | Egy szűrt keresés 0,2-1 s | négy keresés, 20-as oldal: címzett szerinti szabállyal 203-423 ms, címkeszabállyal 495-964 ms, szűrő nélkül 94-263 ms |
 | A jegyzék ugyanazt engedi át, mint a friss ellenőrzés | a legújabb 12 000 levélen mindkét szabálynál 0 eltérés |
 | Több címke egy keresésben ugyanazt adja, mint külön | a 47 saját címke 20-as csoportokban `OR`-ral, és egy vegyes csoport rendszercímkékkel: mind pontos, legfeljebb 194 ms |
+
+A próba ugyanazon a fiókon, 2026-12-28-án, két próbalevéllel és három próbacímkével. A szűrt helyi szerver válaszait egy szűretlen végpont válaszaival vetettük össze.
+
+| Tény | Mérés |
+| --- | --- |
+| Az IMAP-ban elrejtett címke a levélen marad | a címke eltűnt a `LIST`-ből, az `X-GM-LABELS`-ben ott maradt |
+| A szóközös, aláhúzásos és pontos nevű címkére keresés pontos volt | egy szóközös, és egy aláhúzást és pontot is tartalmazó címke, mindkettő 1 levélen: a keresés azt az egyet adta. Ennyi mérés kevés, ezért az ilyen nevek továbbra is a lassabb, levelenkénti utat kapják |
+| Az átnevezett címke elzárja a fiókot, a visszanevezés helyreállítja | átnevezés után a megnyitás és a keresés is `filter_broken`; visszanevezés után mentés és újraindítás nélkül a látható levél megint elérhető, a rejtett `hidden_by_filter` |
