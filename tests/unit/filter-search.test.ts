@@ -309,7 +309,7 @@ describe('the labels of a search on Gmail', () => {
   it('are asked for 20 at a time', async () => {
     const box = mailboxFor('gmail').folder('Other');
     for (let n = 1; n <= 45; n += 1) {
-      const name = `Ügyek/Tárgy ${String(n)}`;
+      const name = `Ügyek/Tárgy-${String(n)}`;
       box.folder(name);
       box.put(ALL, n, fakeMail({ labels: new Set([name]) }));
     }
@@ -317,13 +317,19 @@ describe('the labels of a search on Gmail', () => {
     const s = await ready('gmail', hiding(labelled('is', 'ügyek/*')), box);
     expect(uidsOf(await s.reader.search('', 0, 50))).toEqual([46]);
     expect(labelSearches(box)).toHaveLength(3);
-    expect(labelSearches(box)[0]).toContain('label:\\"Ügyek/Tárgy 1\\" OR label:');
+    expect(labelSearches(box)[0]).toContain('label:\\"Ügyek/Tárgy-1\\" OR label:');
   });
 
   it.each([
     ['Számla', 1],
     ['Ügyek/Számla/Régi', 1],
-    ['Két szó', 1],
+    ['2027-es', 1],
+    // Not measured on Gmail, so not trusted to a search.
+    ['Két szó', 0],
+    ['a.b', 0],
+    ['a_b', 0],
+    ['R&D', 0],
+    ['Счёт', 0],
     ['A "b" c', 0],
     ['A” b', 0],
     ['back\\slash', 0],
@@ -340,9 +346,9 @@ describe('the labels of a search on Gmail', () => {
   });
 
   it('tell two names apart that Gmail searches as one', async () => {
-    const box = mailboxFor('gmail').folder('Work/Pay').folder('work pay');
+    const box = mailboxFor('gmail').folder('Work/Pay').folder('work-pay');
     box.put(ALL, 1, fakeMail({ labels: new Set(['Work/Pay']) }));
-    box.put(ALL, 2, fakeMail({ labels: new Set(['work pay']) }));
+    box.put(ALL, 2, fakeMail({ labels: new Set(['work-pay']) }));
     const s = await ready('gmail', showing(labelled('is', 'Work/Pay')), box);
     expect(uidsOf(await s.reader.search('', 0, 9))).toEqual([1]);
     // One search serves a rule that wants both.
