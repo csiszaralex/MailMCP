@@ -526,6 +526,8 @@ describe('a Google sign-in that fails', () => {
       // Without the query; a GET of that address leads to the overview.
       expect(html).toContain('name="back" value="/google/callback"');
     }
+    // No session, so nobody knows which account it was.
+    expect(failures()).toEqual([failed(null, 'session'), failed(null, 'session')]);
     expect(fetchFn).not.toHaveBeenCalled();
     expect(account('a')?.auth).toBe('password');
   });
@@ -593,6 +595,7 @@ describe('changes while the owner is at Google', () => {
     const response = await comeBack(state);
     const location = response.headers.get('location') ?? '';
     expect((await request(location)).status).toBe(404);
+    expect(failures()).toEqual([failed('a', 'stale')]);
     expect(test.main.registry.current().accounts.map(({ key }) => key)).toEqual(['b']);
   });
 
@@ -603,6 +606,7 @@ describe('changes while the owner is at Google', () => {
     test.main.registry.setLimit('a', 'draft');
     const { html } = await land(state);
     expect(problem(html)).toBe(t.errors.stale.key);
+    expect(failures()).toEqual([failed('a', 'stale')]);
     // The edits are dropped: saving them again would undo that change.
     expect(formOf(html)).toMatchObject({ limit: 'draft' });
     expect(html).not.toContain('data-unsaved');
@@ -619,6 +623,8 @@ describe('changes while the owner is at Google', () => {
     expect(path).toBe('/accounts/new');
     expect(errorOf(html, 'name')).toBe(t.errors.taken.name);
     expect(formOf(html)).toMatchObject({ address: NEW.address, limit: 'draft', auth: 'google' });
+    // A new account has no key yet.
+    expect(failures()).toEqual([failed(null, 'stale')]);
     expect(byId('personal')).toBeUndefined();
   });
 
@@ -641,6 +647,7 @@ describe('changes while the owner is at Google', () => {
     else test.main.advance(SESSION_IDLE_MS);
     paused.finish();
     expect((await coming).headers.get('location')).toBe('/sign-in');
+    expect(failures()).toEqual([failed('a', 'session')]);
     expect(secretOf('a').value).toBe('SECRET-old-refresh');
     expect(test.tester.logins).toHaveLength(paused === tested ? 1 : 0);
   });
